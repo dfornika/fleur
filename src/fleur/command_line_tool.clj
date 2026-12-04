@@ -989,8 +989,25 @@
           (assoc :commandLine argv :executionResult result)
           (bind-outputs host-context)))))
 
+(defn- expand-stdin-input
+  "Expand the CWL `stdin` input type shorthand: an input declared `type: stdin`
+   becomes a `File` input and the tool reads it as standard input
+   (`stdin: $(inputs.<id>.path)`)."
+  [tool]
+  (reduce
+   (fn [tool [in-id spec]]
+     (let [t (let [t (:type spec)] (cond (keyword? t) (name t) (string? t) (types/fragment t)))]
+       (if (= "stdin" t)
+         (-> tool
+             (assoc-in [:inputs in-id :type] "File")
+             (assoc :stdin (str "$(inputs." (name in-id) ".path)")))
+         tool)))
+   tool
+   (:inputs tool)))
+
 (defn expand-std-stream-outputs
-  "Expand the CWL `stdout`/`stderr` output type shorthands. An output declared
+  "Expand the CWL `stdout`/`stderr` output type shorthands (and the `stdin`
+   input shorthand, see `expand-stdin-input`). An output declared
    `type: stdout` (or `stderr`) is collected from the tool's captured
    stdout/stderr as a File; if the tool has no `:stdout`/`:stderr` filename, one
    is generated. Rewrites such outputs to `type: File`, adding the stream glob
@@ -1014,7 +1031,7 @@
                                 ;; glob only if the user didn't set one.
                                 (update :outputBinding #(merge {:glob fname} %)))))))
          tool)))
-   tool
+   (expand-stdin-input tool)
    (:outputs tool)))
 
 (defn run

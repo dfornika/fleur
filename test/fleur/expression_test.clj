@@ -65,7 +65,7 @@
     (is (= "/out/4" (expr/evaluate "$(runtime.outdir)/$(runtime.cores)" ctx))))
 
   (testing "embedded non-scalar is JSON encoded"
-    (is (= "f=[10,20,30]" (expr/evaluate "f=$(inputs.xs)" ctx))))
+    (is (= "f=[10, 20, 30]" (expr/evaluate "f=$(inputs.xs)" ctx))))
 
   (testing "a string with no expression is returned unchanged"
     (is (= "just text" (expr/evaluate "just text" ctx))))
@@ -142,3 +142,20 @@
       (is (= 2 (expr/evaluate "$(inputs.bar[\"b\\\"az\"])" ctx)))
       (is (nil? (expr/evaluate "$(null)" ctx)))
       (is (= 3 (expr/evaluate "$(inputs.xs.length)" ctx))))))
+
+(deftest interpolate-escapes-and-whitespace-test
+  (let [ctx {:inputs {:x "v" :n 3 :o {:b 1 :a [1.5 "s"]}}}]
+    (testing "backslash escapes follow cwl-utils interpolate"
+      (is (= "$(inputs.x)" (expr/evaluate "\\$(inputs.x)" ctx)))
+      (is (= "a \\ v" (expr/evaluate "a \\\\ $(inputs.x)" ctx)))
+      (is (= "\\q v" (expr/evaluate "\\q $(inputs.x)" ctx))))
+    (testing "non-string results are spliced as Python-style sorted JSON"
+      (is (= "o={\"a\": [1.5, \"s\"], \"b\": 1}" (expr/evaluate "o=$(inputs.o)" ctx))))
+    (testing "whitespace is stripped by default, kept on request"
+      (is (= 3 (expr/evaluate "  $(inputs.n)\n" ctx)))
+      (is (= "$(inputs.n)\n" (str "$(inputs.n)" "\n")))
+      (is (= "3\n" (expr/evaluate "$(inputs.n)\n" ctx {:strip-whitespace? false}))))))
+
+(deftest py-json-dumps-test
+  (is (= "[1, 2.0, null, true, \"\\u00e9\"]" (expr/py-json-dumps [1 2.0 nil true "é"])))
+  (is (= "1e-05" (expr/py-json-dumps 1e-5))))

@@ -637,3 +637,10 @@
     (let [tool {:outputs {:code {:type "int" :outputBinding {:outputEval "$(runtime.exitCode)"}}}
                 :executionResult {:exit 7}}]
       (is (= 7 (:code (:boundOutputs (t/bind-outputs tool {:runtime {:outdir "/tmp"}}))))))))
+
+(deftest expand-stdin-input-test
+  (testing "an input of type stdin becomes a File read as the tool's stdin"
+    (let [tool (t/expand-std-stream-outputs
+                {:inputs {:file1 {:type "stdin"}} :outputs {}})]
+      (is (= "File" (get-in tool [:inputs :file1 :type])))
+      (is (= "$(inputs.file1.path)" (:stdin tool))))))

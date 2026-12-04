@@ -10,7 +10,6 @@
    the entries listed by `InitialWorkDirRequirement`."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.data.json :as json]
             [fleur.expression :as expr]
             [fleur.runtime :as rt])
   (:import [java.nio.file Files]
@@ -280,61 +279,15 @@
 (defn- eval-str [v context js?]
   (if (and context (string? v)) (expr/evaluate v context {:js? js?}) v))
 
-(defn- py-json-string [^String s]
-  (let [sb (StringBuilder. "\"")]
-    (doseq [c s]
-      (case c
-        \" (.append sb "\\\"")
-        \\ (.append sb "\\\\")
-        \newline (.append sb "\\n")
-        \return (.append sb "\\r")
-        \tab (.append sb "\\t")
-        \backspace (.append sb "\\b")
-        \formfeed (.append sb "\\f")
-        (if (or (< (int c) 0x20) (> (int c) 0x7e))
-          (.append sb (format "\\u%04x" (int c)))
-          (.append sb c))))
-    (.append sb "\"")
-    (str sb)))
-
-(defn py-json-dumps
-  "Serialize `v` like Python's `json.dumps(v, sort_keys=True)` (as cwltool
-   does for non-string InitialWorkDir entries): `, `/`: ` separators, sorted
-   keys, ASCII-escaped strings."
-  [v]
-  (cond
-    (nil? v)        "null"
-    (true? v)       "true"
-    (false? v)      "false"
-    (string? v)     (py-json-string v)
-    (keyword? v)    (py-json-string (name v))
-    (integer? v)    (str v)
-    (number? v)     (let [d (double v)]
-                      (cond
-                        (Double/isNaN d) "NaN"
-                        (Double/isInfinite d) (if (pos? d) "Infinity" "-Infinity")
-                        :else (let [s (str d)]
-                                ;; Python repr: 1e-05, 1e+16
-                                (if (str/includes? s "E")
-                                  (let [[m e] (str/split s #"E")
-                                        m (str/replace m #"\.0$" "")
-                                        e (Long/parseLong e)]
-                                    (str m "e" (if (neg? e) "-" "+") (format "%02d" (Math/abs e))))
-                                  s))))
-    (map? v)        (str "{"
-                         (str/join ", " (for [[k x] (sort-by (comp str #(if (keyword? %) (name %) %) key) v)]
-                                          (str (py-json-string (if (keyword? k) (name k) (str k)))
-                                               ": " (py-json-dumps x))))
-                         "}")
-    (sequential? v) (str "[" (str/join ", " (map py-json-dumps v)) "]")
-    :else           (py-json-string (str v))))
-
 (defn- iwd-items
   "Evaluate an InitialWorkDirRequirement `listing` into a flat seq of items,
    each a File/Directory object or a Dirent `{:entry .. :entryname ..
    :writable ..}` whose entry is a string or a File/Directory."
   [listing context js?]
   (let [ev #(eval-str % context js?)
+        ev-entry #(if (and context (string? %))
+                    (expr/evaluate % context {:js? js? :strip-whitespace? false})
+                    %)
         flatten1 (fn [v] (cond (nil? v) [] (sequential? v) (mapcat #(if (sequential? %) % [%]) v) :else [v]))]
     (if (string? listing)
       (remove nil? (flatten1 (ev listing)))
@@ -342,7 +295,7 @@
        (fn [t]
          (cond
            (and (map? t) (contains? t :entry))
-           (let [entry (ev (:entry t))
+           (let [entry (ev-entry (:entry t))
                  writable (boolean (:writable t))
                  entryname (some-> (:entryname t) ev)]
              (cond
@@ -355,7 +308,7 @@
                [{:entry (cond
                           (file-object? entry) entry
                           (string? entry)      entry
-                          :else                (py-json-dumps entry))
+                          :else                (expr/py-json-dumps entry))
                  :entryname entryname
                  :writable writable}]))
 
