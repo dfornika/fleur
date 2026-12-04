@@ -13,8 +13,12 @@ The codebase is organized into these namespaces:
 - `fleur.command-line-tool`: Core functionality for parsing CWL tools, binding inputs/outputs, and executing commands
 - `fleur.expression`: Evaluation of CWL parameter references (`$(...)`) and
   JavaScript expressions (`$(...)`/`${...}`). Parameter references use a
-  pure-Clojure walker; JavaScript is evaluated with Mozilla Rhino (ECMAScript
-  5.1) and only when `InlineJavascriptRequirement` is in effect.
+  pure-Clojure walker; JavaScript is evaluated with Mozilla Rhino (language
+  version 1.7 — its ES6 mode mis-handles e.g. `Array.apply`) and only when
+  `InlineJavascriptRequirement` is in effect. String interpolation is a port
+  of cwl-utils `scanner`/`interpolate`: surrounding whitespace is trimmed
+  (except for InitialWorkDir entries), `\$(`/`\${`/`\\` escapes apply, and
+  non-string results are spliced as Python-style `json.dumps` (`py-json-dumps`).
 - `fleur.runtime`: Constructs the CWL `runtime` object (`outdir`, `tmpdir`,
   `cores`, `ram`, ...) exposed to expressions as `runtime.*`, honoring
   `ResourceRequirement`.
@@ -298,8 +302,9 @@ This is the algorithm `build-command-line` implements (a port of cwltool's
   `execute` and `bind-outputs` are likewise context-aware, evaluating
   `stdin`/`stdout`/`stderr` and output `glob`/`secondaryFiles`/`format`.
 - The `runtime` object is populated by `fleur.runtime/make-runtime` (outdir and
-  tmpdir are created as temp dirs unless supplied; cores/ram come from
-  `ResourceRequirement` or sensible defaults). `command-line-tool/run` ties the
+  tmpdir are created as temp dirs unless supplied; cores/ram/outdirSize/
+  tmpdirSize come from `ResourceRequirement` — `<x>Min`, else `<x>Max`, which
+  may be expressions over the bound inputs, rounded up — or defaults). `command-line-tool/run` ties the
   whole pipeline together: defaults -> job values -> resolve input paths ->
   runtime -> (optional stage-inputs) -> InitialWorkDirRequirement -> context ->
   build -> execute -> bind-outputs.
@@ -325,6 +330,10 @@ This is the algorithm `build-command-line` implements (a port of cwltool's
   (required ones must exist) for top-level processes; inside a workflow
   (`:fleur/nested?` opt) only a File's own `secondaryFiles` listing counts.
   Job `format` values using the document's `$namespaces` prefixes are expanded.
+  An explicit `null` for an input with a `default` keeps the default. The
+  `type: stdin` input shorthand becomes a File read as the tool's stdin.
+- **ExpressionTool** results that are File/Directory literals (`contents` /
+  `listing` without a location) are written into the outdir.
 - **InitialWorkDirRequirement** follows CWL v1.2/cwltool (expressions yielding
   Files/Dirents/arrays/null, JSON-serialized non-string entries, entrynames in
   subdirectories); entries are copied, and input Files staged this way are
@@ -336,8 +345,8 @@ This is the algorithm `build-command-line` implements (a port of cwltool's
 - **Not yet done**: absolute IWD entrynames under Docker; staging inputs
   under their declared `basename` (and secondaryFiles next to them); output
   type validation; symlink-vs-copy policy tuning; stdout/stderr are captured
-  then written to file (no streaming/binary redirection); `EnvVarRequirement`
-  under Docker (`docker run -e`).
+  then written to file (no streaming/binary redirection).
+  `EnvVarRequirement` (and HOME/TMPDIR) are passed under Docker via `-e`.
 - Preprocessing (`$import`/`$include`, `$graph`, identifier and type-name
   resolution) is defined by schema-salad. `fleur.preprocess` provides a
   backend-swappable API: the native `:clojure` backend currently does type-DSL
