@@ -28,6 +28,11 @@ timeout="${TIMEOUT:-120}"
 
 command -v cwltest >/dev/null || { echo "cwltest not found: pip install cwltest" >&2; exit 1; }
 
+# Build first: the build cleans target/, where the suite is cached.
+if [[ "${BUILD:-1}" != "0" ]]; then
+  (cd "$repo" && clojure -T:build uber >/dev/null)
+fi
+
 if [[ ! -d "$suite_dir/.git" ]]; then
   git clone -q https://github.com/common-workflow-language/cwl-v1.2.git "$suite_dir"
 fi
@@ -36,9 +41,6 @@ if [[ "$(git -C "$suite_dir" rev-parse HEAD)" != "$suite_rev" ]]; then
   git -C "$suite_dir" checkout -q "$suite_rev"
 fi
 
-if [[ "${BUILD:-1}" != "0" ]]; then
-  (cd "$repo" && clojure -T:build uber >/dev/null)
-fi
 
 rm -rf "$out" && mkdir -p "$out"
 cd "$suite_dir"
