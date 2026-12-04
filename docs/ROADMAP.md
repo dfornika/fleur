@@ -50,7 +50,7 @@ sorts the steps and calls `process/run` for each one, and
 into a real engine. Everything later (SLURM, Apptainer, resume, reports) builds
 on these seams.
 
-### 1a. Task + work directory + executor seam (WP-ENGINE)
+### 1a. Task + work directory + executor seam (WP-ENGINE) ✅
 - **Task**: a fully resolved CommandLineTool invocation as plain data: id/label,
   `:hash`, the argv (or shell script under ShellCommandRequirement), env,
   stdin/stdout/stderr, staged inputs/InitialWorkDir entries, container spec,
@@ -78,8 +78,15 @@ on these seams.
   container prefix/mounts/user/network to `.command.run`. Move the existing
   `fleur.docker` logic behind it; `apptainer` comes in Phase 3.
 - Output collection (`bind-outputs`) reads from the task's `out/`.
+- Done: `fleur.task` (build vs run; `:cache-key` = content hash, work-dir
+  `:hash` = cache-key + session id + task path), `fleur.workdir`,
+  `fleur.executor` + `fleur.executor.local` (virtual threads, cores/RAM
+  admission, clamping, cancel, ToolTimeLimit), `fleur.container` (`:docker`
+  engine; mounts as data), `fleur.engine` (`with-run`, `publish-outputs`).
+  `.command.sh` is what runs locally; under a container `.command.run` puts the
+  tool argv directly after the container prefix (no shell needed in the image).
 
-### 1b. Dataflow scheduler (WP-ENGINE)
+### 1b. Dataflow scheduler (WP-ENGINE) ✅
 - Replace the sequential topological loop with a dataflow scheduler: a step
   becomes ready once all its sources are available, and ready steps and scatter
   jobs run concurrently (bounded by the executor). ExpressionTools and `when`
@@ -88,6 +95,9 @@ on these seams.
   (later: `--keep-going`).
 - Lifecycle events go through `fleur.log` (the progress display must cope with
   several running steps at once).
+- Done: step futures on virtual threads (`fleur.engine/after`), scatter jobs
+  concurrent, fail fast via the run's in-flight set; progress shows one live
+  line per running step.
 
 ### 1c. Caching and `--resume` (WP-RESUME, after 1a/1b)
 - Task hash = hash of (canonical tool doc, input values with file identity

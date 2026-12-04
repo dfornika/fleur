@@ -294,3 +294,81 @@
                      :right {:in {:n {:source "b"}} :out [:out] :run (emit)}}}]
       ;; left=[1,2], right=[10,11] -> flattened [1,2,10,11]
       (is (= [1 2 10 11] (get-in (wf/run w {:a 1 :b 10}) [:boundOutputs :merged]))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Dataflow scheduling: concurrency and fail-fast
+;;; ---------------------------------------------------------------------------
+
+(defn- timed-sleep-tool
+  "A CommandLineTool that records its start/end time (epoch ms) in `t.txt` around
+   a sleep of `secs`."
+  [secs]
+  {:class "CommandLineTool"
+   :baseCommand ["sh" "-c" (str "date +%s%3N > t.txt; sleep " secs "; date +%s%3N >> t.txt")]
+   :inputs {:tag {:type "string"}}
+   :outputs {:t {:type "File" :outputBinding {:glob "t.txt"}}}})
+
+(defn- interval [file]
+  (mapv #(Long/parseLong (str/trim %)) (str/split-lines (slurp (:path file)))))
+
+(defn- overlap? [[s1 e1] [s2 e2]]
+  (and (< s1 e2) (< s2 e1)))
+
+(deftest independent-steps-run-concurrently-test
+  (testing "two steps with no dependency between them overlap in time"
+    (let [w {:class "Workflow"
+             :inputs {}
+             :outputs {:ta {:type "File" :outputSource "a/t"}
+                       :tb {:type "File" :outputSource "b/t"}}
+             :steps {:a {:in {:tag {:default "a"}} :out [:t] :run (timed-sleep-tool 1)}
+                     :b {:in {:tag {:default "b"}} :out [:t] :run (timed-sleep-tool 1)}}}
+          out (:boundOutputs (wf/run w {} {:max-cores 4}))]
+      (is (overlap? (interval (:ta out)) (interval (:tb out))))))
+  (testing "a dependent step still waits for its upstream"
+    (let [cat-tool {:class "CommandLineTool"
+                    :baseCommand ["sh" "-c" "date +%s%3N > t.txt; date +%s%3N >> t.txt"]
+                    :inputs {:upstream {:type "File"}}
+                    :outputs {:t {:type "File" :outputBinding {:glob "t.txt"}}}}
+          w {:class "Workflow"
+             :inputs {}
+             :outputs {:ta {:type "File" :outputSource "a/t"}
+                       :tc {:type "File" :outputSource "c/t"}}
+             :steps {:a {:in {:tag {:default "a"}} :out [:t] :run (timed-sleep-tool 0.5)}
+                     :c {:in {:upstream {:source "a/t"}} :out [:t] :run cat-tool}}}
+          out (:boundOutputs (wf/run w {}))]
+      (is (<= (second (interval (:ta out))) (first (interval (:tc out))))))))
+
+(deftest scatter-jobs-run-concurrently-test
+  (testing "scatter jobs run concurrently, and identical jobs get distinct work dirs"
+    (let [w {:class "Workflow"
+             :inputs {:tags {:type {:type "array" :items "string"}}}
+             :outputs {:ts {:type {:type "array" :items "File"} :outputSource "s/t"}}
+             :steps {:s {:in {:tag {:source "tags"}} :out [:t] :scatter "tag"
+                         :run (timed-sleep-tool 1)}}}
+          ts (get-in (wf/run w {:tags ["x" "x" "x"]} {:max-cores 4}) [:boundOutputs :ts])
+          ivs (mapv interval ts)]
+      (is (= 3 (count (distinct (map :path ts)))))
+      (is (overlap? (ivs 0) (ivs 1)))
+      (is (overlap? (ivs 1) (ivs 2))))))
+
+(deftest fail-fast-test
+  (testing "a failing step cancels the in-flight ones and its error is reported"
+    (let [w {:class "Workflow"
+             :inputs {}
+             :outputs {}
+             :steps {:slow {:in {:tag {:default "s"}} :out [:t] :run (timed-sleep-tool 30)}
+                     :boom {:in {} :out []
+                            :run {:class "CommandLineTool"
+                                  :baseCommand ["sh" "-c" "sleep 0.5; echo kaboom >&2; exit 3"]
+                                  :inputs {} :outputs {}}}
+                     :after {:in {:x {:source "slow/t"}} :out []
+                             :run {:class "CommandLineTool" :baseCommand ["true"]
+                                   :inputs {:x {:type "File"}} :outputs {}}}}}
+          t0 (System/currentTimeMillis)
+          e (try (wf/run w {} {:max-cores 4}) nil
+                 (catch clojure.lang.ExceptionInfo e e))]
+      (is (some? e))
+      (is (< (- (System/currentTimeMillis) t0) 15000) "the 30s step was cancelled")
+      (is (= 3 (:exit (ex-data e))) "the root failure, not a cancellation, is thrown")
+      (is (str/includes? (ex-message e) "boom"))
+      (is (str/includes? (ex-message e) "kaboom")))))

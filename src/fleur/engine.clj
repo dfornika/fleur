@@ -1,0 +1,268 @@
+(ns fleur.engine
+  "Run-level engine plumbing shared by the process runners.
+
+   A *run* is one top-level `fleur.process/run` (or a direct
+   `command-line-tool/run` / `workflow/run` call). `with-run` sets up its
+   context once and passes it down to every nested process in `opts` under
+   `::run`:
+
+     {:executor   <fleur.executor/Executor>  ; local by default, shut down at the end
+      :workdir    \"/abs/work\"                ; task work directories live here
+      :session-id \"uuid\"                     ; part of every task hash
+      :inflight   (atom #{task-id ...})        ; tasks submitted and not finished
+      :failure    (atom nil|Throwable)         ; the run's first (root) failure
+      :cancelled? (atom false)}                ; set on failure: start nothing new
+
+   It also provides the concurrency helpers the dataflow scheduler uses
+   (`async`, `after`, `await-all`) with fail-fast semantics: the first real
+   failure is recorded, every in-flight task is cancelled through the executor,
+   and the root failure (not the resulting cancellations) is what surfaces.
+
+   At the end of a top-level run with an `:outdir`, `publish-outputs` copies (or
+   hard-links, for files in the work dir) every output File/Directory into the
+   outdir and rewrites the output object to refer to the copies, so the work
+   directory can be cleaned without breaking the results."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [fleur.executor :as ex]
+            [fleur.executor.local :as local]
+            [fleur.staging :as stg]
+            [fleur.workdir :as wd])
+  (:import [java.io File]
+           [java.nio.file Files LinkOption]
+           [java.util UUID]
+           [java.util.concurrent CompletableFuture CompletionException
+            ExecutionException Executors]
+           [java.util.function BiConsumer Function Supplier]))
+
+;;; ---------------------------------------------------------------------------
+;;; Run context
+;;; ---------------------------------------------------------------------------
+
+(defn run-context
+  "The run context carried in `opts`, or nil outside `with-run`."
+  [opts]
+  (::run opts))
+
+(defn resolve-workdir
+  "The library's work directory: `:workdir` from `opts`, else `$FLEUR_WORKDIR`,
+   else a fresh temporary directory. (The CLI defaults to `./work` instead.)"
+  [opts]
+  (let [d (or (:workdir opts)
+              (not-empty (System/getenv "FLEUR_WORKDIR"))
+              (wd/create-temp-workdir))
+        f (.getAbsoluteFile (io/file d))]
+    (.mkdirs f)
+    (.getPath f)))
+
+(defn- unwrap
+  "Strip CompletionException/ExecutionException wrappers."
+  [^Throwable e]
+  (if (and (or (instance? CompletionException e) (instance? ExecutionException e))
+           (.getCause e))
+    (recur (.getCause e))
+    e))
+
+(defn fail!
+  "Record `e` as the run's failure (the first non-cancellation failure wins),
+   stop starting new work, and cancel every in-flight task."
+  [run e]
+  (let [e (unwrap e)]
+    (when (and run (not (ex/cancellation? e)))
+      (compare-and-set! (:failure run) nil e)
+      (when (compare-and-set! (:cancelled? run) false true)
+        (doseq [id @(:inflight run)]
+          (ex/cancel! (:executor run) id))))))
+
+(defn check-cancelled!
+  "Throw a CancellationException if the run has been cancelled (fail-fast)."
+  [run]
+  (when (and run @(:cancelled? run))
+    (throw (java.util.concurrent.CancellationException. "run cancelled after a failure"))))
+
+;;; ---------------------------------------------------------------------------
+;;; Concurrency helpers (virtual threads)
+;;; ---------------------------------------------------------------------------
+
+(defonce ^:private vthreads (Executors/newVirtualThreadPerTaskExecutor))
+
+(defn async
+  "Run `f` (no args) on a fresh virtual thread, conveying dynamic bindings.
+   Returns a CompletableFuture of its value."
+  ^CompletableFuture [f]
+  (let [f (bound-fn* f)]
+    (CompletableFuture/supplyAsync (reify Supplier (get [_] (f))) vthreads)))
+
+(defn after
+  "A future that runs `f` (no args) on a virtual thread once every future in
+   `deps` has completed successfully; it fails without running `f` if any of
+   them fails."
+  ^CompletableFuture [deps f]
+  (let [f (bound-fn* f)]
+    (.thenApplyAsync (CompletableFuture/allOf (into-array CompletableFuture deps))
+                     (reify Function (apply [_ _] (f)))
+                     vthreads)))
+
+(defn await-all
+  "Wait for `futs`; return their values (a vector, in order). Fail fast: as soon
+   as any future fails, record it with `fail!` (cancelling the run's in-flight
+   tasks) and throw the run's root failure."
+  [run futs]
+  (let [futs (vec futs)
+        failed (CompletableFuture.)]
+    (doseq [^CompletableFuture f futs]
+      (.whenComplete f (reify BiConsumer
+                         (accept [_ _ e]
+                           (when e
+                             (fail! run e)
+                             (.complete failed (unwrap e)))))))
+    (try
+      (.join (CompletableFuture/anyOf
+              (into-array CompletableFuture
+                          [(CompletableFuture/allOf (into-array CompletableFuture futs)) failed])))
+      (catch Throwable _ nil))
+    (let [e (or (when (.isDone failed) (.join failed))
+                (some (fn [^CompletableFuture f]
+                        (when (.isCompletedExceptionally f)
+                          (try (.join f) nil (catch Throwable t (unwrap t)))))
+                      futs))]
+      (when e
+        (throw (or (some-> run :failure deref) e)))
+      (mapv #(.join ^CompletableFuture %) futs))))
+
+;;; ---------------------------------------------------------------------------
+;;; Publishing outputs into the outdir
+;;; ---------------------------------------------------------------------------
+
+(defn- strip-file-uri [s]
+  (if (and (string? s) (str/starts-with? s "file://")) (subs s (count "file://")) s))
+
+(defn- source-path [obj]
+  (or (:path obj) (strip-file-uri (:location obj))))
+
+(defn- under? [^String path ^String dir]
+  (and path dir (str/starts-with? path (str dir "/"))))
+
+(defn- delete-tree! [^File f]
+  (when (and (.isDirectory f) (not (Files/isSymbolicLink (.toPath f))))
+    (doseq [c (.listFiles f)] (delete-tree! c)))
+  (.delete f))
+
+(defn- copy-or-link!
+  "Copy `src` to `dest` (recursively for a directory). Regular files under
+   `workdir` are hard-linked when possible (falling back to a copy); anything
+   else is copied. Never symlinks: the work dir may be cleaned later."
+  [^File src ^File dest workdir]
+  (when (or (.exists dest) (Files/isSymbolicLink (.toPath dest)))
+    (delete-tree! dest))
+  (io/make-parents dest)
+  (if (.isDirectory src)
+    (do (.mkdirs dest)
+        (doseq [^File c (.listFiles src)]
+          (copy-or-link! c (io/file dest (.getName c)) workdir)))
+    (when-not (and (under? (.getPath src) workdir)
+                   (not (Files/isSymbolicLink (.toPath src)))
+                   (try (Files/createLink (.toPath dest) (.toPath src)) true
+                        (catch Exception _ false)))
+      (Files/copy (.toPath src) (.toPath dest)
+                  ^"[Ljava.nio.file.CopyOption;" (make-array java.nio.file.CopyOption 0)))))
+
+(defn- relocate
+  "Rewrite a File/Directory object (and its Directory listing) from `src` to
+   `dest` paths."
+  [obj ^String src ^String dest]
+  (let [move (fn [p] (if (= p src) dest (if (under? p src) (str dest (subs p (count src))) p)))
+        fix (fn fix [o]
+              (let [p (source-path o)]
+                (if-not p
+                  o
+                  (let [np (move p)]
+                    (cond-> (assoc o :path np)
+                      (:dirname o)  (assoc :dirname (.getParent (io/file np)))
+                      (:location o) (assoc :location (if (str/starts-with? (str (:location o)) "file://")
+                                                       (str "file://" np) np))
+                      (:listing o) (update :listing #(mapv fix %)))))))]
+    (fix obj)))
+
+(defn publish-outputs
+  "Copy every File/Directory in the `outputs` value into `outdir` and return the
+   value rewritten to refer to the copies. A File's secondaryFiles are placed
+   next to it. Name clashes (e.g. the same basename from several scatter jobs)
+   go into numbered subdirectories `<outdir>/2/`, `<outdir>/3/`, ...; the same
+   source referenced twice is published once. Literal Files (no path) and
+   non-File values pass through."
+  [outputs outdir workdir]
+  (let [outdir (.getPath (.getAbsoluteFile (io/file outdir)))
+        used (atom {})                     ; dest path -> src path
+        published (atom {})                ; src path -> dest path
+        publish1 (fn [obj target-dir]
+                   (let [src (source-path obj)
+                         dest (or (get @published src)
+                                  (let [d (.getPath (io/file target-dir (or (:basename obj) (.getName (io/file src)))))]
+                                    (copy-or-link! (io/file src) (io/file d) workdir)
+                                    (swap! used assoc d src)
+                                    (swap! published assoc src d)
+                                    d))]
+                     (relocate obj src dest)))
+        publishable? (fn [obj] (when-let [p (source-path obj)] (.exists (io/file p))))
+        group-dir (fn [members]
+                    (first (for [dir (cons outdir (map #(str outdir "/" %) (iterate inc 2)))
+                                 :when (every? (fn [m]
+                                                 (let [src (source-path m)
+                                                       d (.getPath (io/file dir (or (:basename m) (.getName (io/file src)))))]
+                                                   (or (not (contains? @used d))
+                                                       (= src (get @used d)))))
+                                               members)]
+                             dir)))
+        walk (fn walk [v]
+               (cond
+                 (and (stg/file-object? v) (publishable? v))
+                 (let [secs (filter publishable? (:secondaryFiles v))
+                       dir (group-dir (cons v secs))]
+                   (cond-> (publish1 v dir)
+                     (:secondaryFiles v)
+                     (assoc :secondaryFiles
+                            (mapv #(if (publishable? %) (publish1 % dir) %) (:secondaryFiles v)))))
+
+                 (stg/file-object? v) v
+                 (map? v)        (into (empty v) (map (fn [[k x]] [k (walk x)]) v))
+                 (sequential? v) (mapv walk v)
+                 :else           v))]
+    (.mkdirs (io/file outdir))
+    (walk outputs)))
+
+;;; ---------------------------------------------------------------------------
+;;; with-run
+;;; ---------------------------------------------------------------------------
+
+(defn with-run
+  "Call `(f opts)` inside a run context. Nested calls (opts already carrying
+   one) just call `f`. A top-level call:
+
+   - uses `(:executor opts)` or creates a local executor (budget from
+     `:max-cores`/`:max-ram`, default the machine) that it shuts down at the end;
+   - uses the work directory from `resolve-workdir` (`:workdir`, else
+     `$FLEUR_WORKDIR`, else a temp dir) and a fresh `:session-id` (unless
+     given);
+   - when `:outdir` is set, publishes the result's `:boundOutputs` into it (see
+     `publish-outputs`)."
+  [opts f]
+  (if (run-context opts)
+    (f opts)
+    (let [owned? (nil? (:executor opts))
+          executor (or (:executor opts)
+                       (local/make-executor (select-keys opts [:max-cores :max-ram])))
+          workdir (resolve-workdir opts)
+          run {:executor executor
+               :workdir workdir
+               :session-id (or (:session-id opts) (str (UUID/randomUUID)))
+               :inflight (atom #{})
+               :failure (atom nil)
+               :cancelled? (atom false)}]
+      (try
+        (let [result (f (assoc opts ::run run))]
+          (if (and (:outdir opts) (map? result) (contains? result :boundOutputs))
+            (update result :boundOutputs publish-outputs (:outdir opts) workdir)
+            result))
+        (finally
+          (when owned? (ex/shutdown! executor)))))))

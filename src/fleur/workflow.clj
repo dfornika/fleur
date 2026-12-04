@@ -5,14 +5,16 @@
    A Workflow wires `steps` together: each step's `in` entries pull from a
    `source` (a workflow input id, or a `stepid/outputid` from an upstream step),
    and the workflow's `outputs` pull from step outputs via `outputSource`. We
-   model the step dependencies as an ubergraph digraph, run the steps in
-   topological order (rejecting cycles), threading each step's outputs into an
-   environment that later steps and the workflow outputs read from."
+   model the step dependencies as an ubergraph digraph (rejecting cycles) and
+   schedule by dataflow: each step starts once the steps it draws from are done,
+   so independent steps and scatter jobs run concurrently; each step's outputs
+   go into an environment that later steps and the workflow outputs read from."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [ubergraph.core :as uber]
             [ubergraph.alg :as alg]
             [fleur.command-line-tool :as clt]
+            [fleur.engine :as engine]
             [fleur.expression :as expr]
             [fleur.log :as log]
             [fleur.preprocess :as pre]
@@ -239,6 +241,8 @@
             :else                            run)]
     (if (str/starts-with? p "/") p (str (io/file basedir p)))))
 
+(defonce ^:private preprocess-lock (Object.))
+
 (defn- step-process
   "The process a step runs: an inline process map, or a CWL file referenced by
    `run` (loaded and preprocessed via `fleur.preprocess`). `opts` may carry a
@@ -247,8 +251,12 @@
   (let [run (:run step)]
     (cond
       (map? run)    run
-      (string? run) (pre/preprocess-file (run-ref->path run basedir)
-                                         (select-keys opts [:backend]))
+      ;; Steps now load concurrently; serialize document loading, as the
+      ;; preprocessing backends (cwljava, schema-salad) aren't known to be
+      ;; thread-safe.
+      (string? run) (locking preprocess-lock
+                      (pre/preprocess-file (run-ref->path run basedir)
+                                           (select-keys opts [:backend])))
       :else         (throw (ex-info "Step :run must be a process map or a file path"
                                     {:run run})))))
 
@@ -347,116 +355,164 @@
                         {:scatter scatter :method method}))))))
 
 (defn- run-scatter
-  "Run `tool` once per scatter job and gather each of `out-ids` into an output
-   array (nested for `:nested_crossproduct`), returning `{out-id gathered}`. Each
+  "Run `tool` once per scatter job — concurrently, bounded by the executor — and
+   gather each of `out-ids` into an output array (nested for
+   `:nested_crossproduct`), returning `[{out-id gathered} n-jobs]`. Each
    scattered input must be an array (CWL implicitly wraps a scattered parameter's
    type in an array); a missing or non-array value is a fatal error. If any
    scattered input is an *empty* array, all outputs are empty arrays and no jobs
    run (CWL scatter rule). Each scatter job then has `valueFrom` applied (so a
    scattered input's `valueFrom` sees `self` = its element) and its `when` guard
-   evaluated; skipped jobs contribute null to the output arrays."
-  [tool base-job {:keys [step scatter method out-ids in-specs when-expr js? opts]}]
-  (let [arrays (map #(get base-job %) scatter)]
+   evaluated; skipped jobs contribute null to the output arrays. Job `i` runs
+   with task path `<step path>/i`, so identical jobs get distinct work dirs."
+  [tool base-job {:keys [step path scatter method out-ids in-specs when-expr js? opts]}]
+  (let [arrays (map #(get base-job %) scatter)
+        run (engine/run-context opts)
+        key (str/join "/" path)]
     (doseq [[p v] (map vector scatter arrays)]
       (when-not (sequential? v)
         (throw (ex-info (str "scattered input " p " must be an array, got "
                              (if (nil? v) "nil (missing)" (pr-str v)))
                         {:input p :value v :scatter scatter}))))
     (if (some empty? arrays)
-      (do (log/scatter-start! {:step step :n 0 :method method})
-          (log/scatter-done! {:step step :n 0 :run-msecs 0})
-          (into {} (map (fn [o] [o []]) out-ids)))
+      (do (log/scatter-start! {:step step :path key :n 0 :method method})
+          (log/scatter-done! {:step step :path key :n 0 :run-msecs 0})
+          [(into {} (map (fn [o] [o []]) out-ids)) 0])
       (let [jobs     (scatter-jobs base-job scatter method)
-            n        (count (flatten jobs))
+            leaves   (vec (flatten jobs))
+            n        (count leaves)
             t0       (log/now-nanos)
-            _        (log/scatter-start! {:step step :n n :method method})
+            _        (log/scatter-start! {:step step :path key :n n :method method})
             done     (atom 0)
-            run-leaf (fn run-leaf [node]
-                       (if (map? node)
-                         (let [job (apply-value-from in-specs node js?)
-                               out (if (passes-when? when-expr job js?)
-                                     (:boundOutputs (process/run tool job opts))
-                                     (skipped-outputs out-ids))]
-                           (log/scatter-progress! {:step step :done (swap! done inc) :n n})
-                           out)
-                         (mapv run-leaf node)))
-            results  (run-leaf jobs)
+            futs     (map-indexed
+                      (fn [i node]
+                        (engine/async
+                         (fn []
+                           (engine/check-cancelled! run)
+                           (let [job (apply-value-from in-specs node js?)
+                                 out (if (passes-when? when-expr job js?)
+                                       (:boundOutputs (process/run tool job (assoc opts :task-path (conj path i))))
+                                       (skipped-outputs out-ids))]
+                             (log/scatter-progress! {:step step :path key :done (swap! done inc) :n n})
+                             out))))
+                      leaves)
+            results  (engine/await-all run futs)
+            idx      (atom -1)
+            rebuild  (fn rebuild [node]
+                       (if (map? node) (nth results (swap! idx inc)) (mapv rebuild node)))
+            structured (rebuild jobs)
             gather   (fn gather [o node]
                        (if (map? node) (get node o) (mapv #(gather o %) node)))]
-        (log/scatter-done! {:step step :n n :run-msecs (log/msecs-since t0)})
-        (into {} (map (fn [o] [o (gather o results)]) out-ids))))))
+        (log/scatter-done! {:step step :path key :n n :run-msecs (log/msecs-since t0)})
+        [(into {} (map (fn [o] [o (gather o structured)]) out-ids)) n]))))
+
+(defn- run-step
+  "Run one step once its upstream steps are done: resolve its job from `env`,
+   evaluate `when`, run (or scatter) its process, and return the environment
+   entries `{\"stepid/outputid\" value}` it contributes."
+  [workflow sid step env {:keys [basedir js? opts]}]
+  (let [tool (inherit-requirements workflow (step-process step basedir opts))
+        base (resolve-step-base step env)
+        step-name (name sid)
+        path (conj (vec (:task-path opts)) step-name)
+        key (str/join "/" path)
+        step-opts (assoc opts :task-path path)
+        scatter? (boolean (:scatter step))
+        ;; non-scatter: apply valueFrom now; a scattered step applies it per job
+        ;; inside run-scatter. A non-scatter step whose `when` is false is
+        ;; skipped wholesale.
+        job (when-not scatter? (apply-value-from (:in step) base js?))
+        skipped? (and (not scatter?)
+                      (not (passes-when? (:when step) job js?)))
+        t0 (log/now-nanos)
+        _ (log/step-start! {:step step-name :path key :class (some-> (:class tool) name)})
+        [outs n-tasks] (cond
+                         scatter?
+                         (run-scatter tool base {:step step-name
+                                                 :path path
+                                                 :scatter (:scatter step)
+                                                 :method (:scatterMethod step)
+                                                 :out-ids (:out step)
+                                                 :in-specs (:in step)
+                                                 :when-expr (:when step)
+                                                 :js? js?
+                                                 :opts step-opts})
+                         skipped?
+                         [(skipped-outputs (:out step)) nil]
+
+                         :else
+                         [(:boundOutputs (process/run tool job step-opts)) nil])]
+    (if skipped?
+      (log/step-skipped! {:step step-name :path key})
+      (log/step-done! (cond-> {:step step-name :path key :run-msecs (log/msecs-since t0)}
+                        scatter? (assoc :n-tasks n-tasks))))
+    (into {} (map (fn [out-id] [(str step-name "/" (name out-id)) (get outs out-id)])
+                  (:out step)))))
+
+(defn- run*
+  [workflow provided-inputs {:keys [basedir job-basedir] :as opts}]
+  (let [basedir (or basedir (System/getProperty "user.dir"))
+        job-basedir (or job-basedir basedir)
+        inputs (id-map (:inputs workflow))
+        [steps outputs] (canonicalize-sources (normalize-steps (:steps workflow))
+                                              (id-map (:outputs workflow)))
+        env0 (seed-environment inputs provided-inputs job-basedir basedir)
+        js? (clt/inline-javascript? workflow)
+        ;; A step's job is assembled from the workflow document (step-input
+        ;; `default`/`valueFrom`) and upstream outputs (already absolute), never
+        ;; from a job file — so relative File paths in it are document-relative.
+        ;; Run steps with :job-basedir pinned to the document base. (The
+        ;; workflow's own provided-inputs were already resolved against the real
+        ;; job base in seed-environment.)
+        step-opts (assoc opts :basedir basedir :job-basedir basedir)
+        order (step-order steps)
+        run (engine/run-context opts)
+        wf-name (or (some-> (:label workflow)) (some-> (:id workflow) name) "workflow")
+        wf-t0 (log/now-nanos)
+        _ (log/workflow-start! {:name wf-name :n-steps (count order)})
+        ;; Dataflow: each step is a future that starts (on a virtual thread) once
+        ;; the futures of the steps it draws from have completed. Independent
+        ;; steps — and scatter jobs within a step — therefore run concurrently,
+        ;; bounded by the executor's admission. Created in topological order so
+        ;; every dependency's future already exists.
+        futs (reduce
+              (fn [futs sid]
+                (let [step (get steps sid)
+                      deps (->> (step-sources step) (keep source->step) distinct
+                                (filter #(contains? steps %)))
+                      dep-futs (mapv futs deps)]
+                  (assoc futs sid
+                         (engine/after
+                          dep-futs
+                          (fn []
+                            (engine/check-cancelled! run)
+                            (run-step workflow sid step
+                                      (reduce (fn [env ^java.util.concurrent.CompletableFuture f]
+                                                (merge env (.join f)))
+                                              env0 dep-futs)
+                                      {:basedir basedir :js? js? :opts step-opts}))))))
+              {}
+              order)
+        ;; Fail fast: the first failing step cancels in-flight tasks and its
+        ;; error (not the resulting cancellations) is rethrown.
+        env (apply merge env0 (engine/await-all run (vals futs)))
+        bound (into {} (for [[oid ospec] outputs]
+                         [oid (resolve-linked env (:outputSource ospec) (:linkMerge ospec))]))]
+    (log/workflow-done! {:name wf-name :run-msecs (log/msecs-since wf-t0)})
+    (assoc workflow :boundOutputs bound)))
 
 (defn run
   "Run a Workflow against `provided-inputs`, returning it with `:boundOutputs`.
 
-   Steps run in topological dependency order; each step's declared outputs are
-   stored in the environment under `\"stepid/outputid\"` for downstream steps and
-   the workflow outputs (`outputSource`) to consume. `opts` (e.g. `:basedir`) are
-   passed through to each step's process runner."
+   Steps are scheduled by dataflow: a step starts as soon as every step it draws
+   from has finished, so independent steps and scatter jobs run concurrently
+   (bounded by the run's executor; CommandLineTool steps run as tasks in their
+   own work directories, ExpressionTools and `when` guards evaluate in-process).
+   Each step's declared outputs are stored in the environment under
+   `\"stepid/outputid\"` for downstream steps and the workflow outputs
+   (`outputSource`) to consume. On the first failure, in-flight tasks are
+   cancelled and that failure is rethrown. `opts` (e.g. `:basedir`, `:outdir`,
+   `:workdir`) are as for `fleur.process/run`."
   ([workflow provided-inputs] (run workflow provided-inputs {}))
-  ([workflow provided-inputs {:keys [basedir job-basedir] :as opts}]
-   (let [basedir (or basedir (System/getProperty "user.dir"))
-         job-basedir (or job-basedir basedir)
-         inputs (id-map (:inputs workflow))
-         [steps outputs] (canonicalize-sources (normalize-steps (:steps workflow))
-                                               (id-map (:outputs workflow)))
-         env0 (seed-environment inputs provided-inputs job-basedir basedir)
-         js? (clt/inline-javascript? workflow)
-         ;; A step's job is assembled from the workflow document (step-input
-         ;; `default`/`valueFrom`) and upstream outputs (already absolute), never
-         ;; from a job file — so relative File paths in it are document-relative.
-         ;; Run steps with :job-basedir pinned to the document base. (The
-         ;; workflow's own provided-inputs were already resolved against the real
-         ;; job base in seed-environment.)
-         step-opts (assoc opts :basedir basedir :job-basedir basedir)
-         order (step-order steps)
-         wf-name (or (some-> (:label workflow)) (some-> (:id workflow) name) "workflow")
-         wf-t0 (log/now-nanos)
-         _ (log/workflow-start! {:name wf-name :n-steps (count order)})
-         env (reduce (fn [env sid]
-                       (let [step (get steps sid)
-                             tool (inherit-requirements workflow (step-process step basedir opts))
-                             base (resolve-step-base step env)
-                             step-name (name sid)
-                             scatter? (boolean (:scatter step))
-                             ;; non-scatter: apply valueFrom now; a scattered step
-                             ;; applies it per job inside run-scatter. A non-scatter
-                             ;; step whose `when` is false is skipped wholesale.
-                             job (when-not scatter? (apply-value-from (:in step) base js?))
-                             skipped? (and (not scatter?)
-                                           (not (passes-when? (:when step) job js?)))
-                             t0 (log/now-nanos)
-                             _ (log/step-start! {:step step-name :class (some-> (:class tool) name)})
-                             outs (cond
-                                    scatter?
-                                    (run-scatter tool base {:step step-name
-                                                            :scatter (:scatter step)
-                                                            :method (:scatterMethod step)
-                                                            :out-ids (:out step)
-                                                            :in-specs (:in step)
-                                                            :when-expr (:when step)
-                                                            :js? js?
-                                                            :opts step-opts})
-                                    skipped?
-                                    (skipped-outputs (:out step))
-
-                                    :else
-                                    (:boundOutputs (process/run tool job step-opts)))]
-                         (if skipped?
-                           (log/step-skipped! {:step step-name})
-                           (log/step-done! (cond-> {:step step-name :run-msecs (log/msecs-since t0)}
-                                             scatter?
-                                             (assoc :n-tasks (count (flatten
-                                                                     (scatter-jobs base (:scatter step)
-                                                                                   (:scatterMethod step))))))))
-                         (reduce (fn [env out-id]
-                                   (assoc env (str (name sid) "/" (name out-id))
-                                          (get outs out-id)))
-                                 env
-                                 (:out step))))
-                     env0
-                     order)
-         bound (into {} (for [[oid ospec] outputs]
-                          [oid (resolve-linked env (:outputSource ospec) (:linkMerge ospec))]))]
-     (log/workflow-done! {:name wf-name :run-msecs (log/msecs-since wf-t0)})
-     (assoc workflow :boundOutputs bound))))
+  ([workflow provided-inputs opts]
+   (engine/with-run opts #(run* workflow provided-inputs %))))
