@@ -4,7 +4,8 @@
 
    Sources, lowest precedence first (later ones override earlier ones):
 
-     1. `~/.fleur/config.yml`           (user defaults; `$FLEUR_HOME/config.yml`)
+     1. `~/.config/fleur/config.yml` or `~/.fleur/config.yml` (user defaults;
+        `$XDG_CONFIG_HOME`/`$FLEUR_HOME` respected)
      2. `./fleur.yml`                   (project config, current directory)
      3. each `-c/--config FILE`, in order
      4. the profiles selected with `-p/--profile a,b` (applied in that order,
@@ -181,7 +182,7 @@
                :jobNamePrefix :string
                :user :string
                :commands {:sbatch :command :squeue :command :sacct :command
-                          :scancel :command :scontrol :command}}
+                          :scancel :command :scontrol :command :sinfo :command}}
    :container {:engine (one-of "docker" "apptainer" "singularity" "none")
                :apptainer {:binary :string
                            :cacheDir :path
@@ -370,11 +371,17 @@
       (validate raw (str path)))))
 
 (defn user-config-file
-  "`$FLEUR_HOME/config.yml`, else `~/.fleur/config.yml`."
+  "The user config file: `$FLEUR_HOME/config.yml` if `$FLEUR_HOME` is set;
+   otherwise the XDG location `$XDG_CONFIG_HOME/fleur/config.yml` (default
+   `~/.config/fleur/config.yml`) if it exists, else `~/.fleur/config.yml`."
   []
-  (let [home (or (not-empty (System/getenv "FLEUR_HOME"))
-                 (str (System/getProperty "user.home") "/.fleur"))]
-    (str home "/config.yml")))
+  (if-let [home (not-empty (System/getenv "FLEUR_HOME"))]
+    (str home "/config.yml")
+    (let [user-home (System/getProperty "user.home")
+          xdg (str (or (not-empty (System/getenv "XDG_CONFIG_HOME"))
+                       (str user-home "/.config"))
+                   "/fleur/config.yml")]
+      (if (.isFile (io/file xdg)) xdg (str user-home "/.fleur/config.yml")))))
 
 (defn default-files
   "The implicit config files that exist: the user config, then `fleur.yml` in

@@ -1,0 +1,8 @@
+#!/bin/bash
+# Fake `sinfo -h -o %R` for fleur.executor.slurm tests: prints the partition
+# names listed (whitespace-separated) in $FAKE_SLURM_DIR/partitions
+# (default "debug"). Exits 1 if $FAKE_SLURM_DIR/sinfo-fail exists.
+set -u
+D="${FAKE_SLURM_DIR:?FAKE_SLURM_DIR not set}"
+[[ -e "$D/sinfo-fail" ]] && { echo "sinfo: error: unable to contact slurmctld" >&2; exit 1; }
+for p in $(cat "$D/partitions" 2>/dev/null || echo debug); do echo "$p"; done

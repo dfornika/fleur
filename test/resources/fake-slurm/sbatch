@@ -9,6 +9,7 @@
 #   occupancy         jobs in the queue (incl. this one) at each submission
 # Knobs (files in $FAKE_SLURM_DIR):
 #   sbatch-fail-first N   the first N submissions fail ("Socket timed out")
+#   sbatch-fail-message M use M as the failure message instead
 #   pending-secs S        how long a job stays PENDING (default 0.2)
 #   exitcode-lag S        hide .exitcode for S seconds after the job ends
 #                         (simulates shared-filesystem lag)
@@ -25,7 +26,7 @@ flock 9
 n=$(cat "$D/submissions" 2>/dev/null || echo 0)
 echo $((n+1)) > "$D/submissions"
 if (( n < $(knob sbatch-fail-first 0) )); then
-  echo "sbatch: error: Batch job submission failed: Socket timed out on send/recv operation" >&2
+  echo "$(knob sbatch-fail-message 'sbatch: error: Batch job submission failed: Socket timed out on send/recv operation')" >&2
   exit 1
 fi
 id=$(cat "$D/next" 2>/dev/null || echo 1000)

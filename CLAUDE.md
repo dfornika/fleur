@@ -115,13 +115,19 @@ The codebase is organized into these namespaces:
   or from slurmstepd's kill message in `.command.log`; the result carries
   `:job-id`, `:state` and `:reason` (`:oom`/`:timeout`/`:node-fail`/
   `:preempted`/`:killed`/`:missing-exitcode`). Flaky polls are skipped.
-  `cancel!`/`shutdown!` and a JVM shutdown hook (Ctrl-C) scancel. Commands
+  `cancel!`/`shutdown!` and a JVM shutdown hook (Ctrl-C) scancel. Before a run, `preflight!` checks every partition the config names
+  (`slurm.partition`, `steps.*.partition`) against `sinfo` and fails fast
+  naming the setting. Permanent sbatch errors (invalid partition/account/
+  qos, unsatisfiable requests) fail at once instead of being retried. The
+  poller reads `.exitcode` only after a job has left the queue (avoids
+  caching a negative NFS lookup). Commands
   are configurable (`slurm.commands`); tests use the shims in
   `test/resources/fake-slurm/`. With a non-local executor, `.command.run`
   enforces ToolTimeLimit itself (`timeout -k 10`, `.timedout` marker) and
   SLURM `--time` is set 10% (at least 60s) higher as a backstop.
 - `fleur.config`: run configuration (see `docs/config.md`). Sources:
-  `~/.fleur/config.yml` (`$FLEUR_HOME`), then `./fleur.yml`, then each
+  `~/.config/fleur/config.yml` (XDG) else `~/.fleur/config.yml` (`$FLEUR_HOME`
+  overrides), then `./fleur.yml`, then each
   `-c FILE`, then `-p` profiles, then CLI flags. Validated into a normalized
   map: keyword keys as in YAML, sizes in MiB, durations in seconds, `steps` as
   an ordered `[glob settings]` vector. Errors carry the key path and a

@@ -10,7 +10,8 @@ computes.
 Lowest precedence first; later sources override earlier ones (maps are merged
 deeply):
 
-1. `~/.fleur/config.yml` (or `$FLEUR_HOME/config.yml`): your defaults.
+1. Your defaults: `~/.config/fleur/config.yml` (`$XDG_CONFIG_HOME/fleur/config.yml`)
+   if it exists, else `~/.fleur/config.yml`; `$FLEUR_HOME/config.yml` overrides both.
 2. `./fleur.yml` in the current directory: project settings.
 3. Each `-c/--config FILE`, in the order given.
 4. Profiles selected with `-p/--profile a,b`, applied in that order on top of
@@ -97,7 +98,7 @@ retry:
   maxTime: 7d
 
 steps:                     # per-step settings, matched by glob (see below)
-  "align*":    {cpus: 8, mem: 32G, time: 4h, partition: bigmem}
+  "align*":    {cpus: 8, mem: 32G, time: 4h, partition: bigmem}   # bigmem: an example; use a partition your site has
   "*/call_*":  {mem: 8G, maxRetries: 3, retryOn: [oom, timeout, 1]}
   gpu_step:    {gpus: 1, clusterOptions: "--constraint=a100"}
 
@@ -150,7 +151,7 @@ A retried task keeps its cache key, so `--resume` still finds it.
 ## Example: SLURM + Apptainer profile
 
 ```yaml
-# ~/.fleur/config.yml
+# ~/.config/fleur/config.yml
 profiles:
   hpc:
     executor: slurm

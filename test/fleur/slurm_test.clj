@@ -19,7 +19,7 @@
 (def ^:private shim-dir (.getAbsolutePath (io/file "test/resources/fake-slurm")))
 
 (defn- fake-commands [state-dir]
-  (into {} (for [c [:sbatch :squeue :sacct :scancel :scontrol]]
+  (into {} (for [c [:sbatch :squeue :sacct :scancel :scontrol :sinfo]]
              [c ["env" (str "FAKE_SLURM_DIR=" state-dir) (str shim-dir "/" (name c))]])))
 
 (defn- knob! [state-dir k v] (spit (io/file state-dir k) (str v)))
@@ -223,6 +223,36 @@
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"sbatch failed.*Socket timed out"
                               (ex/await-result (ex/submit! exr (make-task ["true"])))))
         (finally (ex/shutdown! exr))))))
+
+(deftest permanent-sbatch-error-test
+  (testing "a permanent sbatch error (invalid partition) fails at once, naming the options"
+    (let [[exr d] (make-exr {:submit-retries 5 :partition "bigmem"
+                             :knobs {"sbatch-fail-first" 99
+                                     "sbatch-fail-message" "sbatch: error: Batch job submission failed: Invalid partition name specified"}})]
+      (try
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid partition.*partition=bigmem.*steps"
+                              (ex/await-result (ex/submit! exr (make-task ["true"])))))
+        (is (= "1" (str/trim (slurp (io/file d "submissions")))) "not retried")
+        (finally (ex/shutdown! exr)))))
+  (testing "classification"
+    (is (slurm/permanent-sbatch-error? "sbatch: error: Batch job submission failed: Invalid account or account/partition combination specified"))
+    (is (slurm/permanent-sbatch-error? "Requested node configuration is not available"))
+    (is (not (slurm/permanent-sbatch-error? "Socket timed out on send/recv operation")))
+    (is (not (slurm/permanent-sbatch-error? "QOSMaxSubmitJobPerUserLimit")))))
+
+(deftest preflight-test
+  (let [d (wd/create-temp-workdir)
+        cfg {:commands (fake-commands d)}]
+    (knob! d "partitions" "prod debug")
+    (testing "known partitions pass"
+      (is (nil? (slurm/preflight! cfg [["prod" "slurm.partition"] ["debug" "steps.\"x\""]]))))
+    (testing "an unknown partition is reported with where it came from"
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                            #"partition \"bigmem\" \(from steps.\"sort\*\"\) does not exist.*available: debug, prod"
+                            (slurm/preflight! cfg [["prod" "slurm.partition"] ["bigmem" "steps.\"sort*\""]]))))
+    (testing "no check when sinfo is unavailable"
+      (knob! d "sinfo-fail" "1")
+      (is (nil? (slurm/preflight! cfg [["bigmem" "slurm.partition"]]))))))
 
 (deftest parse-test
   (is (= {"12" "RUNNING" "13" "PENDING" "14" "CANCELLED"}
