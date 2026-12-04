@@ -54,3 +54,24 @@
     (let [tool (yaml/parse-string (slurp (io/resource "parse_int.cwl")))
           out (:boundOutputs (et/run tool {:number_string "42"}))]
       (is (= 42 (:parsed out))))))
+
+(deftest file-literal-output-test
+  (testing "a File literal returned by the expression is written into the outdir"
+    (let [outdir (str (java.nio.file.Files/createTempDirectory "et-out" (make-array java.nio.file.attribute.FileAttribute 0)))
+          tool {:class "ExpressionTool"
+                :requirements [{:class "InlineJavascriptRequirement"}]
+                :inputs {}
+                :outputs {:lit {:type "File"}}
+                :expression "${return {'lit': {'class': 'File', 'basename': 'a_file', 'contents': 'hi'}};}"}
+          lit (get-in (et/run tool {} {:outdir outdir}) [:boundOutputs :lit])]
+      (is (= (str outdir "/a_file") (:path lit)))
+      (is (= "hi" (slurp (:path lit)))))))
+
+(deftest explicit-null-keeps-default-test
+  (testing "an explicit null for an input with a default uses the default"
+    (let [tool {:class "ExpressionTool"
+                :requirements [{:class "InlineJavascriptRequirement"}]
+                :inputs {:i1 {:type "Any" :default "the-default"}}
+                :outputs {:output {:type "int"}}
+                :expression "$({'output': (inputs.i1 == 'the-default' ? 1 : 2)})"}]
+      (is (= 1 (get-in (et/run tool {:i1 nil}) [:boundOutputs :output]))))))

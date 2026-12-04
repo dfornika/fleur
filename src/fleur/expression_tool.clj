@@ -42,7 +42,8 @@
          runtime (rt/make-runtime tool opts)
          context (clt/evaluation-context tool runtime)
          js? (clt/inline-javascript? tool)
-         result (expr/evaluate (:expression tool) context {:js? js?})]
+         result (-> (expr/evaluate (:expression tool) context {:js? js?})
+                    (stg/materialize-output-literals! (:outdir runtime) doc-basedir))]
      (-> tool
          (assoc :expressionResult result)
          (bind-outputs result)))))

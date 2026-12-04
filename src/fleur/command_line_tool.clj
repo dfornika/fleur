@@ -11,9 +11,12 @@
             [fleur.docker :as docker]))
 
 (defn assoc-input-with-value
-  "Associate a value with a specific input in the tool."
+  "Associate a value with a specific input in the tool. An explicit `null`
+   for an input with a `default` keeps the default (as cwltool does)."
   [tool [input-key input]]
-  (assoc-in tool [:inputs input-key :value] input))
+  (if (and (nil? input) (contains? (get-in tool [:inputs input-key]) :default))
+    tool
+    (assoc-in tool [:inputs input-key :value] input)))
 
 (defn assoc-inputs-with-values
   "Associate provided input values with the tool's inputs."
@@ -987,7 +990,7 @@
       (when stderr-name (spit (io/file host-outdir stderr-name) (:err result)))
       (-> built
           (assoc :commandLine argv :executionResult result)
-          (bind-outputs host-context)))))
+          (bind-outputs (assoc host-context :container-outdir c-outdir))))))
 
 (defn- expand-stdin-input
   "Expand the CWL `stdin` input type shorthand: an input declared `type: stdin`

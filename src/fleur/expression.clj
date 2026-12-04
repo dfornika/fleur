@@ -127,7 +127,9 @@
   (let [ctx (Context/enter)]
     (try
       (.setOptimizationLevel ctx -1)    ; interpreter mode: portable, no bytecode
-      (.setLanguageVersion ctx Context/VERSION_ES6)
+      ;; 1.7, not ES6: Rhino 1.7.15 in 1.8+/ES6 mode breaks e.g.
+      ;; `Array.apply(null, {length: n}).map(...)` ("Cannot find default value")
+      (.setLanguageVersion ctx Context/VERSION_1_7)
       (let [scope (.initStandardObjects ctx)]
         (doseq [[k v] context
                 :when (not (qualified-keyword? k))]

@@ -98,10 +98,11 @@
   "Write a File literal (`contents`, no location) or create a Directory literal
    (`listing`, no location) under a fresh temp directory, returning the object
    with its `:path` set. Directory listing entries are resolved (against
-   `base-dir`) and copied in."
-  [base-dir obj]
-  (let [dir (literal-dir)
-        bn (or (:basename obj)
+   `base-dir`) and copied in. `dir` (default: a fresh temp directory) is
+   where the literal is created."
+  ([base-dir obj] (materialize-literal! base-dir obj (literal-dir)))
+  ([base-dir obj dir]
+  (let [bn (or (:basename obj)
                (str (if (= "File" (:class obj)) "file" "dir") "-" (System/nanoTime)))
         target (io/file dir bn)]
     (if (= "File" (:class obj))
@@ -120,7 +121,23 @@
                                 (io/copy src dest))
                               (-> e
                                   (dissoc :location :dirname)
-                                  (assoc :path (.getPath dest) :basename (.getName dest))))))))))))
+                                  (assoc :path (.getPath dest) :basename (.getName dest)))))))))))))
+
+(defn materialize-output-literals!
+  "Write the File literals (`contents`, no location/path) and Directory
+   literals (`listing`, no location/path) found in an output value into
+   `outdir` (as cwltool does for ExpressionTool results), returning the value
+   with their paths set. Relative listing entries resolve against `base-dir`."
+  [v outdir base-dir]
+  (cond
+    (and (map? v) (#{"File" "Directory"} (some-> (:class v) name)))
+    (if (and (nil? (:path v)) (nil? (:location v))
+             (or (contains? v :contents) (contains? v :listing)))
+      (materialize-literal! base-dir v (doto (io/file outdir) .mkdirs))
+      v)
+    (map? v)        (into (empty v) (map (fn [[k x]] [k (materialize-output-literals! x outdir base-dir)]) v))
+    (sequential? v) (mapv #(materialize-output-literals! % outdir base-dir) v)
+    :else           v))
 
 (defn resolve-file
   "Absolutize a File/Directory object's `:path` (or `:location`, decoding

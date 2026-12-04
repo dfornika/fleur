@@ -159,3 +159,9 @@
 (deftest py-json-dumps-test
   (is (= "[1, 2.0, null, true, \"\\u00e9\"]" (expr/py-json-dumps [1 2.0 nil true "é"])))
   (is (= "1e-05" (expr/py-json-dumps 1e-5))))
+
+(deftest js-array-apply-test
+  (testing "Array.apply over an array-like works (Rhino language version 1.7)"
+    (is (= {:o [0 1 2]}
+           (expr/evaluate "${return {'o': Array.apply(null, {length: inputs.i}).map(Number.call, Number)};}"
+                          {:inputs {:i 3}} {:js? true})))))
