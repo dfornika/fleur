@@ -47,6 +47,7 @@
             [clojure.string :as str]
             [fleur.cache :as cache]
             [fleur.command-line-tool :as clt]
+            [fleur.config :as config]
             [fleur.container :as container]
             [fleur.docker :as docker]
             [fleur.engine :as engine]
@@ -242,19 +243,84 @@
   (let [v (if (and (string? v) context) (expr/evaluate v context {:js? js?}) v)]
     (when (number? v) v)))
 
+(defn- cuda-requirement
+  "cwltool's `CUDARequirement` extension (requirements or hints, any namespace
+   prefix), or nil."
+  [tool]
+  (let [cuda? #(str/ends-with? (str (some-> (:class %) name)) "CUDARequirement")
+        find (fn [reqs] (cond
+                          (map? reqs) (some (fn [[k v]] (when (str/ends-with? (name k) "CUDARequirement") v)) reqs)
+                          (sequential? reqs) (first (filter cuda? reqs))))]
+    (or (find (:requirements tool)) (find (:hints tool)))))
+
 (defn resources
   "The task's resource request: `ResourceRequirement` `coresMin`/`ramMin`
    (falling back to the max; default 1 core, 256 MiB), `outdirMin`/`tmpdirMin`
-   (MiB), and `ToolTimeLimit` `timelimit` (seconds; nil/0 = unlimited)."
+   (MiB), `ToolTimeLimit` `timelimit` (seconds; nil/0 = unlimited) and GPUs
+   (cwltool's `CUDARequirement` `cudaDeviceCountMin`, default 1 when present)."
   [tool context js?]
   (let [rr (rt/find-requirement tool "ResourceRequirement")
         ttl (rt/find-requirement tool "ToolTimeLimit")
+        cuda (cuda-requirement tool)
         n #(eval-num % context js?)]
-    {:cores (or (n (:coresMin rr)) (n (:coresMax rr)) 1)
-     :ram (or (n (:ramMin rr)) (n (:ramMax rr)) 256)
-     :outdir-min (n (:outdirMin rr))
-     :tmpdir-min (n (:tmpdirMin rr))
-     :time-limit (let [t (n (:timelimit ttl))] (when (and t (pos? t)) t))}))
+    (cond->
+     {:cores (or (n (:coresMin rr)) (n (:coresMax rr)) 1)
+      :ram (or (n (:ramMin rr)) (n (:ramMax rr)) 256)
+      :outdir-min (n (:outdirMin rr))
+      :tmpdir-min (n (:tmpdirMin rr))
+      :time-limit (let [t (n (:timelimit ttl))] (when (and t (pos? t)) t))}
+      cuda (assoc :gpus (long (or (n (:cudaDeviceCountMin cuda)) 1))))))
+
+(defn- adjustments
+  "Resource adjustments for a task from the run config and its retry state:
+   the step settings (`fleur.config/step-settings`: cpus, mem, time, gpus,
+   partition, ...) and the escalation factors of earlier failed attempts
+   (`:fleur/escalation` `{:memory f :time f}`), capped by the retry policy's
+   `maxMemory`/`maxTime`."
+  [cfg label path opts]
+  (let [step (config/step-settings cfg label path)
+        esc (:fleur/escalation opts)
+        policy (config/retry-policy cfg step)]
+    {:step step
+     :cores (:cpus step)
+     :mem (:mem step)
+     :time (:time step)
+     :gpus (:gpus step)
+     :memory-factor (:memory esc 1.0)
+     :time-factor (:time esc 1.0)
+     :max-memory (:maxMemory policy)
+     :max-time (:maxTime policy)}))
+
+(defn- scale [x f cap]
+  (when x
+    (let [v (long (Math/ceil (* (double x) (double f))))]
+      (if cap (min v (long cap)) v))))
+
+(defn- adjusted-runtime
+  "The runtime object with `cores`/`ram` from the step settings and memory
+   escalation (so `runtime.cores`/`runtime.ram` match what the task gets)."
+  [runtime adj]
+  (cond-> runtime
+    (:cores adj) (assoc :cores (:cores adj))
+    (or (:mem adj) (not= 1.0 (:memory-factor adj)))
+    (assoc :ram (scale (or (:mem adj) (:ram runtime)) (:memory-factor adj) (:max-memory adj)))))
+
+(defn- adjusted-resources
+  "The task's `resources` with the config's step settings and the retry
+   escalation applied."
+  [res runtime adj]
+  (let [t (or (:time adj) (:time-limit res))]
+    (cond-> (assoc res :cores (:cores runtime) :ram (:ram runtime))
+      (not (:cores adj)) (assoc :cores (:cores res))
+      (not (or (:mem adj) (not= 1.0 (:memory-factor adj)))) (assoc :ram (:ram res))
+      t (assoc :time-limit (scale t (:time-factor adj) (:max-time adj)))
+      (:gpus adj) (assoc :gpus (:gpus adj)))))
+
+(defn- executor-opts
+  "Per-task scheduler options from the step settings (SLURM partition,
+   account, qos, extra sbatch options)."
+  [step]
+  (not-empty (select-keys step [:partition :account :qos :clusterOptions])))
 
 (defn- task-label [tool path]
   (if (seq path) (str/join "/" (map str path)) (clt/tool-label tool)))
@@ -265,23 +331,33 @@
    `:stage-inputs?`) into `out/`, evaluate the command line and redirections,
    plan the container (pulling its image) and write the work-dir scripts.
 
+   Run config (`fleur.config`, in the run context): the task's step settings
+   override its cores/RAM/time/GPUs (and runtime.cores/ram) and add scheduler
+   options (`:executor-opts`); a retry (`:fleur/attempt` > 1) runs in a fresh
+   directory with the escalation in `:fleur/escalation` applied.
+
    Returns `{:task task :tool built-tool :context ctx :container-argv argv|nil}`
    where `built-tool` carries `:commandLine` and `ctx` is the host-side
    evaluation context used to bind outputs."
   [tool opts]
   (let [run (engine/run-context opts)
         js? (clt/inline-javascript? tool)
-        req (container/requirement tool)
+        req (when-not (= :none (:container-engine opts)) (container/requirement tool))
         image (when req (docker/docker-image req))
         path (vec (:task-path opts))
+        attempt (or (:fleur/attempt opts) 1)
+        adj (adjustments (:config run) (task-label tool path) path opts)
         mode (or (:cache-mode run) :standard)
         ikey (cache-key tool image mode)
-        hash (task-hash ikey (:session-id run) path)
+        ;; a retry runs in a fresh directory: the failed attempt's stays for
+        ;; inspection
+        hash (task-hash ikey (:session-id run) (cond-> path (> attempt 1) (conj {:attempt attempt})))
         dir (wd/prepare-dir! (wd/task-dir (:workdir run) hash))
         host-out (wd/path dir :outdir)
         host-tmp (wd/path dir :tmpdir)
-        runtime (rt/make-runtime tool (merge (select-keys opts [:cores :ram])
-                                             {:outdir host-out :tmpdir host-tmp}))
+        runtime (-> (rt/make-runtime tool (merge (select-keys opts [:cores :ram])
+                                                 {:outdir host-out :tmpdir host-tmp}))
+                    (adjusted-runtime adj))
         ;; input secondaryFiles (discovered for top-level runs only) and
         ;; Directory listings per loadListing
         tool (-> tool
@@ -291,9 +367,12 @@
         label (task-label tool path)
         ev (fn [v ctx] (when v (expr/evaluate v ctx {:js? js?})))
         keyed #(assoc % :cache-key (resolved-key % tool ikey mode))
-        base {:id hash :hash hash :input-key ikey :label label :path path :dir dir
-              :success-codes (vec (or (seq (:successCodes tool)) [0]))
-              :runtime runtime}]
+        base (cond-> {:id hash :hash hash :input-key ikey :label label :path path :dir dir
+                      :attempt attempt
+                      :success-codes (vec (or (seq (:successCodes tool)) [0]))
+                      :runtime runtime}
+               (executor-opts (:step adj)) (assoc :executor-opts (executor-opts (:step adj))))
+        res #(adjusted-resources (resources tool % js?) runtime adj)]
     (if req
       (let [spec (container/plan tool req host-out host-tmp opts)
             c-runtime (assoc runtime :outdir (:outdir spec) :tmpdir (:tmpdir spec))
@@ -312,7 +391,9 @@
                         :network? (container/network-enabled? tool c-ctx js?)
                         :env env
                         :name (str "fleur-" hash))
-            _ (container/prepare! spec)
+            spec (cond-> (container/prepare! spec)
+                   ;; GPUs requested: the engine exposes them (apptainer --nv)
+                   (:gpus (res c-ctx)) (assoc :gpus (:gpus (res c-ctx))))
             argv (vec (:commandLine built))
             task (keyed
                   (assoc base
@@ -324,7 +405,7 @@
                         :stderr (ev (:stderr tool) c-ctx)
                         :container spec
                         :kill-argv (container/kill-argv spec)
-                        :resources (resources tool c-ctx js?)
+                        :resources (res c-ctx)
                         :inputs (input-values tool)
                         :staged (vec (sort (.list (io/file host-out))))))
             cargv (container/wrap-argv spec argv)]
@@ -349,7 +430,7 @@
                         :stdout (ev (:stdout tool) ctx)
                         :stderr (ev (:stderr tool) ctx)
                         :container nil
-                        :resources (resources tool ctx js?)
+                        :resources (res ctx)
                         :inputs (input-values tool)
                         :staged (vec (sort (.list (io/file host-out))))))]
         (wd/write! task nil)
@@ -383,7 +464,14 @@
     (str (:label task)
          (if (:timed-out? result)
            (str " timed out after " (get-in task [:resources :time-limit]) "s")
-           (str " failed (exit " (:exit result) ")"))
+           (str " failed (exit " (:exit result)
+                (cond
+                  (:reason result) (str ", " (name (:reason result)))
+                  (= 137 (:exit result)) ": killed by SIGKILL, often out of memory")
+                ")"))
+         (when (> (:attempt task 1) 1) (str " on attempt " (:attempt task)))
+         (when-let [j (:job-id result)]
+           (str "\n  job: " j (when-let [st (:state result)] (str " (" st ")"))))
          "\n  work dir: " (:dir task)
          (when (seq err) (str "\n  stderr (last lines):\n" (indent err)))
          (when (seq wlog) (str "\n  wrapper log:\n" (indent wlog))))))
@@ -437,12 +525,81 @@
       (log/cache-warning! {:step (:label task) :workdir (:dir task)
                            :message (str "could not record task outputs: " (.getMessage e))}))))
 
+(defn failure-reason
+  "Why a task failed, for retry decisions: the executor's `:reason` (e.g.
+   SLURM `:oom`, `:node-fail`, `:preempted`), `:timeout` when it was killed for
+   its time limit, `:oom` for exit 137 (SIGKILL, typically the OOM killer),
+   else nil (an ordinary non-zero exit)."
+  [result]
+  (or (:reason result)
+      (when (:timed-out? result) :timeout)
+      (when (= 137 (:exit result)) :oom)))
+
+(defn escalate
+  "The escalation after a failure with `reason`, on top of `esc` (`{:memory f
+   :time f}`): memory times `memoryFactor` after an OOM kill, time times
+   `timeFactor` after a time-out."
+  [esc reason policy]
+  (let [esc (merge {:memory 1.0 :time 1.0} esc)]
+    (case reason
+      :oom     (update esc :memory * (double (:memoryFactor policy 1.0)))
+      :timeout (update esc :time * (double (:timeFactor policy 1.0)))
+      esc)))
+
+(defn- run-attempt
+  "Build `tool` for one attempt and run it (or reuse a cached result on the
+   first attempt). Returns `{:bound tool}` on success, or `{:failed result
+   :task task :step step-settings}`."
+  [tool opts run]
+  (let [{:keys [task tool context container-argv]} (build tool opts)
+        label (:label task)
+        cmd (or container-argv (:argv task))]
+    (if-let [rec (when (= 1 (:attempt task))
+                   (some-> (:resume-from run)
+                           :run-id
+                           (as-> rid (cache/lookup (:workdir run) rid (:cache-key task)))))]
+      {:bound (reuse run tool task cmd rec)}
+      (let [_ (log/command! {:step label :argv cmd})
+            _ (log/task-start! {:step label :path (:path task) :hash (:hash task)
+                                :cache-key (:cache-key task) :attempt (:attempt task)
+                                :workdir (:dir task) :resources (:resources task)})
+            result (execute! run task)
+            _ (log/task-done! (cond-> {:step label :path (:path task) :exit (:exit result)
+                                       :workdir (:dir task) :run-msecs (:run-msecs result)}
+                                (:job-id result) (assoc :job-id (:job-id result))
+                                (:reason result) (assoc :reason (:reason result))))
+            err (wd/read-head (wd/path (:dir task) :stderr))]
+        (if-not (success? task result)
+          {:failed result :task task}
+          (do
+            (when (seq err) (log/tool-stderr! {:step label :stderr err}))
+            (let [bound (-> tool
+                            (assoc :commandLine cmd
+                                   :task task
+                                   :executionResult {:exit (:exit result)
+                                                     :out (or (wd/read-head (wd/path (:dir task) :stdout)) "")
+                                                     :err (or err "")
+                                                     :workdir (:dir task)
+                                                     :run-msecs (:run-msecs result)})
+                            (clt/bind-outputs context))]
+              (engine/count-task! run :executed)
+              (record! run task (:boundOutputs bound) (:exit result))
+              {:bound bound})))))))
+
 (defn run
   "Build and run a prepared CommandLineTool `tool` (see
    `fleur.command-line-tool/prepare`) as a task: submit it to the executor, wait,
    check the exit code against `successCodes`, and bind outputs from its `out/`.
    Throws (after logging `tool-failed!`) on a non-success exit or time-out, with
    the step, exit code, work dir and stderr tail in the message.
+
+   Retries: with a retry policy in the run config (`fleur.config/retry-policy`:
+   `maxRetries` > 0, globally or for the step), a failure matching `retryOn`
+   (exit codes, or oom/timeout/node_fail/preempted/killed/any; see
+   `failure-reason`) is retried in a fresh work directory, with memory scaled
+   by `memoryFactor` after an OOM kill and time by `timeFactor` after a
+   time-out (cumulative, capped by `maxMemory`/`maxTime`). This works the same
+   for every executor.
 
    When the run resumes an earlier one (`:resume`, see `fleur.engine/with-run`)
    and that run recorded a successful task with the same `:cache-key` whose
@@ -458,41 +615,44 @@
   (engine/with-run
     opts
     (fn [opts]
-      (let [run (engine/run-context opts)
-            _ (engine/check-cancelled! run)
-            {:keys [task tool context container-argv]} (build tool opts)
-            label (:label task)
-            cmd (or container-argv (:argv task))]
-        (if-let [rec (some-> (:resume-from run)
-                             :run-id
-                             (as-> rid (cache/lookup (:workdir run) rid (:cache-key task))))]
-          (reuse run tool task cmd rec)
-          (let [_ (log/command! {:step label :argv cmd})
-                _ (log/task-start! {:step label :path (:path task) :hash (:hash task)
-                                    :cache-key (:cache-key task)
-                                    :workdir (:dir task) :resources (:resources task)})
-                result (execute! run task)
-                _ (log/task-done! {:step label :path (:path task) :exit (:exit result)
-                                   :workdir (:dir task) :run-msecs (:run-msecs result)})
-                err (wd/read-head (wd/path (:dir task) :stderr))]
-            (when-not (success? task result)
-              (log/tool-failed! {:step label :exit (:exit result) :workdir (:dir task)
-                                 :timed-out? (:timed-out? result)
-                                 :stderr (wd/read-tail (stream-file task :stderr))})
-              (throw (ex-info (failure-message task result)
-                              {:exit (:exit result) :tool label :workdir (:dir task)
-                               :timed-out? (:timed-out? result)
-                               :stderr (wd/read-tail (stream-file task :stderr))})))
-            (when (seq err) (log/tool-stderr! {:step label :stderr err}))
-            (let [bound (-> tool
-                            (assoc :commandLine cmd
-                                   :task task
-                                   :executionResult {:exit (:exit result)
-                                                     :out (or (wd/read-head (wd/path (:dir task) :stdout)) "")
-                                                     :err (or err "")
-                                                     :workdir (:dir task)
-                                                     :run-msecs (:run-msecs result)})
-                            (clt/bind-outputs context))]
-              (engine/count-task! run :executed)
-              (record! run task (:boundOutputs bound) (:exit result))
-              bound)))))))
+      (let [run (engine/run-context opts)]
+        (loop [attempt 1 esc nil]
+          (engine/check-cancelled! run)
+          (let [aopts (cond-> opts
+                        (> attempt 1) (assoc :fleur/attempt attempt :fleur/escalation esc))
+                {:keys [bound failed task]} (run-attempt tool aopts run)]
+            (if bound
+              bound
+              (let [label (:label task)
+                    result failed
+                    reason (failure-reason result)
+                    policy (config/retry-policy (:config run)
+                                                (config/step-settings (:config run) label (:path task)))
+                    max-attempts (inc (:maxRetries policy 0))]
+                (if (and (< attempt max-attempts)
+                         (not @(:cancelled? run))
+                         (config/retryable? policy {:exit (:exit result) :reason reason}))
+                  (let [esc' (escalate esc reason policy)]
+                    (log/task-retry! {:step label :path (:path task) :attempt (inc attempt)
+                                      :max-attempts max-attempts :reason reason
+                                      :exit (:exit result) :workdir (:dir task)
+                                      :job-id (:job-id result)
+                                      :escalation esc'
+                                      :resources (when (not= esc esc')
+                                                   (let [r (:resources task)
+                                                         f (merge {:memory 1.0 :time 1.0} esc)
+                                                         f' esc']
+                                                     (cond-> (select-keys r [:ram :time-limit])
+                                                       (:ram r) (update :ram #(long (Math/ceil (* % (/ (:memory f') (:memory f))))))
+                                                       (:time-limit r) (update :time-limit #(long (Math/ceil (* % (/ (:time f') (:time f)))))))))})
+                    (recur (inc attempt) esc'))
+                  (let [stderr (wd/read-tail (stream-file task :stderr))]
+                    (log/tool-failed! {:step label :exit (:exit result) :workdir (:dir task)
+                                       :timed-out? (:timed-out? result) :reason reason
+                                       :job-id (:job-id result) :attempt attempt
+                                       :stderr stderr})
+                    (throw (ex-info (failure-message task result)
+                                    {:exit (:exit result) :tool label :workdir (:dir task)
+                                     :timed-out? (:timed-out? result) :reason reason
+                                     :attempts attempt
+                                     :stderr stderr}))))))))))))

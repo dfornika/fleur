@@ -13,9 +13,10 @@
             [clojure.tools.cli :as cli]
             [clojure.data.json :as json]
             [clj-yaml.core :as yaml]
+            [fleur.config :as config]
             [fleur.log :as log]
             [fleur.process :as process]
-[fleur.staging :as stg]
+            [fleur.staging :as stg]
             [fleur.workdir :as wd])
   (:gen-class))
 
@@ -32,6 +33,20 @@
     :parse-fn #(Long/parseLong %) :validate [pos? "must be positive"]]
    [nil  "--max-ram MIB" "RAM budget in MiB for concurrently running tasks (default: all)"
     :parse-fn #(Long/parseLong %) :validate [pos? "must be positive"]]
+   ["-c" "--config FILE" "Read run configuration from FILE (repeatable; after ~/.fleur/config.yml and ./fleur.yml)"
+    :multi true :update-fn (fnil conj [])]
+   ["-p" "--profile NAMES" "Apply config profiles (comma-separated, in order)"
+    :multi true :update-fn (fnil conj [])]
+   [nil  "--executor NAME" "Where tasks run: local (default) or slurm"
+    :parse-fn keyword
+    :validate [#{:local :slurm} "must be local or slurm"]]
+   [nil  "--container-engine NAME" "Container runtime for DockerRequirement: docker (default), apptainer, singularity, or none"
+    :parse-fn keyword
+    :validate [#{:docker :apptainer :singularity :none} "must be docker, apptainer, singularity or none"]]
+   [nil  "--max-retries N" "Retry failed tasks up to N times (see retry in docs/config.md)"
+    :parse-fn #(Long/parseLong %) :validate [#(>= % 0) "must be >= 0"]]
+   [nil  "--no-config" "Ignore ~/.fleur/config.yml and ./fleur.yml"]
+   [nil  "--show-config" "Print the effective configuration (after files, profiles and flags) and exit"]
    [nil  "--backend NAME" "Preprocessing backend: cwljava (default), clojure, or schema-salad-tool"
     :parse-fn keyword
     :validate [#{:cwljava :clojure :schema-salad-tool} "must be cwljava, clojure, or schema-salad-tool"]]
@@ -72,12 +87,32 @@
         (not (:quiet options)))))
 
 (defn cli-workdir
-  "The CLI's task work directory: `--workdir`, else `$FLEUR_WORKDIR`, else
-   `./work`."
+  "The CLI's task work directory: `--workdir`, else the config's `workdir`,
+   else `$FLEUR_WORKDIR`, else `./work`."
+  ([options] (cli-workdir options nil))
+  ([options cfg]
+   (or (:workdir options)
+       (:workdir cfg)
+       (not-empty (System/getenv "FLEUR_WORKDIR"))
+       wd/default-cli-workdir)))
+
+(defn effective-config
+  "The run configuration for the CLI `options`: config files (implicit ones
+   unless `--no-config`, then each `-c`), the `-p` profiles, then the flags
+   that have a config equivalent (`--executor`, `--container-engine`,
+   `--max-retries`, `--max-cores`, `--max-ram`, `--workdir`, `--cache`)."
   [options]
-  (or (:workdir options)
-      (not-empty (System/getenv "FLEUR_WORKDIR"))
-      wd/default-cli-workdir))
+  (let [cfg (config/load-config {:files (:config options)
+                                 :profiles (:profile options)
+                                 :implicit? (not (:no-config options))})]
+    (cond-> cfg
+      (:executor options)         (assoc :executor (:executor options))
+      (:container-engine options) (assoc-in [:container :engine] (:container-engine options))
+      (:max-retries options)      (assoc-in [:retry :maxRetries] (:max-retries options))
+      (:max-cores options)        (assoc-in [:local :maxCores] (:max-cores options))
+      (:max-ram options)          (assoc-in [:local :maxRam] (:max-ram options))
+      (:workdir options)          (assoc :workdir (:workdir options))
+      (:cache options)            (assoc :cache (:cache options)))))
 
 (defn- usage [summary]
   (str/join
@@ -153,19 +188,31 @@
                            (doseq [e errors] (println e))
                            (println "\n" (usage summary))
                            (System/exit 2))
+      (:show-config options)
+      (try
+        (println (yaml/generate-string (config/printable (effective-config options)) :dumper-options {:flow-style :block}))
+        (System/exit 0)
+        (catch clojure.lang.ExceptionInfo e
+          (binding [*out* *err*] (println "cwl-runner:" (ex-message e)))
+          (System/exit 2)))
       (empty? arguments) (binding [*out* *err*]
                            (println "error: no CWL document given\n")
                            (println (usage summary))
                            (System/exit 2))
       :else
       (let [[cwl-file job-file] arguments
-            opts (cond-> {:workdir (cli-workdir options)
+            cfg (try (effective-config options)
+                     (catch clojure.lang.ExceptionInfo e
+                       (binding [*out* *err*] (println "cwl-runner:" (ex-message e)))
+                       (System/exit 2)))
+            opts (cond-> {:workdir (cli-workdir options cfg)
+                          :config cfg
                           :document (.getPath (.getAbsoluteFile (io/file cwl-file)))
                           :command-line (vec args)}
                    (contains? options :resume) (assoc :resume (if (str/blank? (:resume options))
                                                                 true
                                                                 (:resume options)))
-                   (:cache options)     (assoc :cache (:cache options))
+                   (:cache cfg)         (assoc :cache (:cache cfg))
                    (:outdir options)    (assoc :outdir (:outdir options))
                    (:backend options)   (assoc :backend (:backend options))
                    (:max-cores options) (assoc :max-cores (:max-cores options))

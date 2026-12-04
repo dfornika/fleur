@@ -143,7 +143,7 @@
    events only update the live line (or are file-only)."
   #{::workflow-start ::step-done ::step-skipped ::image-pull ::tool-failed
     ::resources-clamped ::workflow-done ::run-start ::run-summary ::task-cached
-    ::cache-warning})
+    ::cache-warning ::config-warning ::task-retry ::executor-warning})
 
 (defn progress-handler
   "A Telemere handler fn that renders live progress to `writer` (stderr).
@@ -338,12 +338,69 @@
 (defn run-start!
   "A top-level run started: its generated name, run (session) id and, when
    resuming, the run it resumes."
-  [{:keys [name run-id resumed-from cache-mode] :as data}]
+  [{:keys [name run-id resumed-from cache-mode executor container-engine profiles] :as data}]
   (t/event! ::run-start
             {:level :info :data data
              :msg (str "run " name " (session " run-id ")"
+                       (when executor (str " · executor " (clojure.core/name executor)))
+                       (str " · containers " (clojure.core/name (or container-engine :docker)))
+                       (when (seq profiles) (str " · profile " (str/join "," profiles)))
                        (when resumed-from (str " · resuming " (:name resumed-from)))
                        (when (= :deep cache-mode) " · cache=deep"))}))
+
+(defn config-warning!
+  "Something about the run configuration the user should know."
+  [{:keys [message] :as data}]
+  (t/event! ::config-warning
+            {:level :warn :data data
+             :msg (str "! " message)}))
+
+;;; Retries, batch-scheduler jobs, container images
+
+(defn- fmt-res [{:keys [cores ram time-limit]}]
+  (str/join ", " (cond-> []
+                   cores (conj (str cores " cpus"))
+                   ram (conj (str ram " MiB"))
+                   time-limit (conj (str (long time-limit) "s")))))
+
+(defn task-retry!
+  "A failed task is retried (attempt `attempt` of `max-attempts`), possibly
+   with escalated resources."
+  [{:keys [step attempt max-attempts reason exit resources] :as data}]
+  (t/event! ::task-retry
+            {:level :warn :data data
+             :msg (str "↻ " step " failed ("
+                       (if reason (clojure.core/name reason) (str "exit " exit))
+                       "); retrying, attempt " attempt "/" max-attempts
+                       (when resources (str " with " (fmt-res resources))))}))
+
+(defn task-submitted!
+  "A task was submitted to a batch scheduler as job `job-id`."
+  [{:keys [step job-id workdir] :as data}]
+  (t/event! ::task-submitted
+            {:level :debug :data data
+             :msg (str "job " job-id " ← " step " (" workdir ")")}))
+
+(defn task-state!
+  "A batch job changed queue state (`:pending`, `:running`)."
+  [{:keys [step job-id state] :as data}]
+  (t/event! ::task-state
+            {:level :debug :data data
+             :msg (str "job " job-id " " step " " (clojure.core/name state))}))
+
+(defn executor-warning!
+  "A transient executor problem (e.g. a failed squeue poll or sbatch retry)."
+  [{:keys [message] :as data}]
+  (t/event! ::executor-warning
+            {:level :warn :data data
+             :msg (str "! " message)}))
+
+(defn image-ready!
+  "A container image is available (e.g. an Apptainer SIF in the cache)."
+  [{:keys [image path] :as data}]
+  (t/event! ::image-ready
+            {:level :debug :data data
+             :msg (str "image " image " → " path)}))
 
 (defn task-cached!
   "A task was not executed: an identical earlier task's outputs were reused."
