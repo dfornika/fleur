@@ -17,71 +17,22 @@
    whole string is a single expression the evaluated value keeps its type;
    otherwise each result is coerced to a string and concatenated. `\\$(` and
    `\\${` are literal escapes."
-  (:require [clojure.string :as str]
-            [clojure.data.json :as json])
+  (:require [clojure.string :as str])
   (:import [org.mozilla.javascript Context Scriptable ScriptableObject
             NativeArray Undefined]))
-
-;;; ---------------------------------------------------------------------------
-;;; Tokenizing: split a string into literal text and expression tokens
-;;; ---------------------------------------------------------------------------
-
-(defn- matching-end
-  "Index of the delimiter closing the one opened at `start` in `s`. Respects
-   nesting and single/double-quoted string literals (so delimiters inside JS
-   strings are not counted)."
-  [s start open close]
-  (let [n (count s)]
-    (loop [i (inc start), depth 1, quote nil]
-      (when (>= i n)
-        (throw (ex-info "Unterminated CWL expression" {:string s :start start})))
-      (let [c (nth s i)]
-        (cond
-          quote          (cond
-                           (= c \\)    (recur (+ i 2) depth quote)
-                           (= c quote) (recur (inc i) depth nil)
-                           :else       (recur (inc i) depth quote))
-          (or (= c \') (= c \")) (recur (inc i) depth c)
-          (= c open)     (recur (inc i) (inc depth) nil)
-          (= c close)    (if (= depth 1) i (recur (inc i) (dec depth) nil))
-          :else          (recur (inc i) depth nil))))))
-
-(defn tokenize
-  "Split `s` into a vector of tokens: literal strings, and expression maps
-   `{:kind :paren|:brace :body <inner>}`. `\\$` is unescaped to a literal `$`."
-  [s]
-  (let [n (count s)]
-    (loop [i 0, acc [], buf (StringBuilder.)]
-      (if (>= i n)
-        (if (pos? (.length buf)) (conj acc (.toString buf)) acc)
-        (let [c (nth s i)]
-          (cond
-            ;; escaped "\$" -> literal "$"
-            (and (= c \\) (< (inc i) n) (= (nth s (inc i)) \$))
-            (do (.append buf \$) (recur (+ i 2) acc buf))
-
-            ;; start of an expression: $( or ${
-            (and (= c \$) (< (inc i) n) (#{\( \{} (nth s (inc i))))
-            (let [open  (nth s (inc i))
-                  close (if (= open \() \) \})
-                  end   (matching-end s (inc i) open close)
-                  body  (subs s (+ i 2) end)
-                  acc   (if (pos? (.length buf)) (conj acc (.toString buf)) acc)]
-              (recur (inc end)
-                     (conj acc {:kind (if (= open \() :paren :brace) :body body})
-                     (StringBuilder.)))
-
-            :else (do (.append buf c) (recur (inc i) acc buf))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Parameter references (pure Clojure, no JS engine)
 ;;; ---------------------------------------------------------------------------
 
 (def ^:private parameter-reference-re
-  #"[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*|\[(?:[0-9]+|'[^']*'|\"[^\"]*\")\])*")
+  #"\w+(?:\.\w+|\['(?:[^'\\]|\\.)*'\]|\[\"(?:[^\"\\]|\\.)*\"\]|\[[0-9]+\])*")
 
 (def ^:private segment-re
-  #"\.([a-zA-Z_][a-zA-Z0-9_]*)|\[([0-9]+)\]|\['([^']*)'\]|\[\"([^\"]*)\"\]")
+  #"\.(\w+)|\[([0-9]+)\]|\['((?:[^'\\]|\\.)*)'\]|\[\"((?:[^\"\\]|\\.)*)\"\]")
+
+(defn- unescape-quotes [s]
+  (-> s (str/replace "\\'" "'") (str/replace "\\\"" "\"")))
 
 (defn parse-parameter-reference
   "If `body` is a CWL parameter reference, return `[root & accessors]` where
@@ -89,13 +40,13 @@
   [body]
   (let [body (str/trim body)]
     (when (re-matches parameter-reference-re body)
-      (let [root (re-find #"^[a-zA-Z_][a-zA-Z0-9_]*" body)
+      (let [root (re-find #"^\w+" body)
             accessors (map (fn [[_ dot idx sq dq]]
                              (cond
                                dot dot
                                idx (Long/parseLong idx)
-                               sq  sq
-                               dq  dq))
+                               sq  (unescape-quotes sq)
+                               dq  (unescape-quotes dq)))
                            (re-seq segment-re body))]
         (into [root] accessors)))))
 
@@ -106,6 +57,7 @@
   (cond
     (nil? node)        nil
     (integer? key)     (when (sequential? node) (nth (vec node) key nil))
+    (and (= "length" key) (sequential? node)) (count node)
     (map? node)        (let [k (if (keyword? key) key (keyword key))]
                          (if (contains? node k) (get node k) (get node key)))
     :else              nil))
@@ -115,7 +67,9 @@
    e.g. {:inputs .. :self .. :runtime ..}). Missing fields yield nil (null)."
   [context accessors]
   (let [[root & more] accessors]
-    (reduce access (get context (keyword root)) more)))
+    (if (= "null" root)
+      nil
+      (reduce access (get context (keyword root)) more))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; JavaScript evaluation (Mozilla Rhino, ECMAScript 5.1+)
@@ -163,18 +117,30 @@
 
 (defn eval-js
   "Evaluate a CWL JavaScript expression `body` against `context`. When
-   `function-body?` (the `${...}` form) the body is wrapped and invoked."
+   `function-body?` (the `${...}` form) the body is wrapped and invoked;
+   otherwise (`$(...)`) it is evaluated as a parenthesized expression, so an
+   object literal like `$({'a': 1})` is not mistaken for a block. Strings under
+   the context key `:fleur/expression-lib` (InlineJavascriptRequirement's
+   `expressionLib`) are evaluated first in the same scope. Qualified-keyword
+   context keys are not exposed to JavaScript."
   [context body function-body?]
   (let [ctx (Context/enter)]
     (try
       (.setOptimizationLevel ctx -1)    ; interpreter mode: portable, no bytecode
-      (.setLanguageVersion ctx Context/VERSION_ES6)
+      ;; 1.7, not ES6: Rhino 1.7.15 in 1.8+/ES6 mode breaks e.g.
+      ;; `Array.apply(null, {length: n}).map(...)` ("Cannot find default value")
+      (.setLanguageVersion ctx Context/VERSION_1_7)
       (let [scope (.initStandardObjects ctx)]
-        (doseq [[k v] context]
+        (doseq [[k v] context
+                :when (not (qualified-keyword? k))]
           (ScriptableObject/putProperty scope (name k) (clj->js ctx scope v)))
+        ;; InlineJavascriptRequirement.expressionLib: definitions evaluated in
+        ;; the same scope before the expression itself.
+        (doseq [[i lib] (map-indexed vector (:fleur/expression-lib context))]
+          (.evaluateString ctx scope (str lib) (str "expressionLib#" i) 1 nil))
         (let [src (if function-body?
-                    (str "(function() {" body "})();")
-                    body)]
+                    (str "(function() {" body "\n})();")
+                    (str "(" body "\n)"))]
           (js->clj (.evaluateString ctx scope src "cwl-expression" 1 nil))))
       (catch org.mozilla.javascript.RhinoException e
         (throw (ex-info (str "Error evaluating CWL expression: " (.getMessage e))
@@ -183,63 +149,193 @@
         (Context/exit)))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Top-level evaluation / interpolation
+;;; Top-level evaluation / interpolation (a port of cwl-utils' scanner and
+;;; interpolate, which cwltool uses)
 ;;; ---------------------------------------------------------------------------
 
-(defn- stringify
-  "Coerce an evaluated value for embedding inside a larger string. Non-scalars
-   are JSON-encoded, per CWL string interpolation."
+(defn- py-json-string [^String s]
+  (let [sb (StringBuilder. "\"")]
+    (doseq [c s]
+      (case c
+        \" (.append sb "\\\"")
+        \\ (.append sb "\\\\")
+        \newline (.append sb "\\n")
+        \return (.append sb "\\r")
+        \tab (.append sb "\\t")
+        \backspace (.append sb "\\b")
+        \formfeed (.append sb "\\f")
+        (if (or (< (int c) 0x20) (> (int c) 0x7e))
+          (.append sb (format "\\u%04x" (int c)))
+          (.append sb c))))
+    (.append sb "\"")
+    (str sb)))
+
+(defn- py-float [d]
+  (let [d (double d)]
+    (cond
+      (Double/isNaN d) "NaN"
+      (Double/isInfinite d) (if (pos? d) "Infinity" "-Infinity")
+      :else (let [s (str d)]
+              ;; Python repr: 1e-05, 1e+16
+              (if (str/includes? s "E")
+                (let [[m e] (str/split s #"E")
+                      m (str/replace m #"\.0$" "")
+                      e (Long/parseLong e)]
+                  (str m "e" (if (neg? e) "-" "+") (format "%02d" (Math/abs e))))
+                s)))))
+
+(defn py-json-dumps
+  "Serialize `v` like Python's `json.dumps(v, sort_keys=True)`, as cwltool does
+   when interpolating a non-string into a string: `, `/`: ` separators, sorted
+   keys, ASCII-escaped strings."
   [v]
   (cond
-    (nil? v)                      "null"
-    (string? v)                   v
-    (or (map? v) (sequential? v)) (json/write-str v)
-    :else                         (str v)))
+    (nil? v)        "null"
+    (true? v)       "true"
+    (false? v)      "false"
+    (string? v)     (py-json-string v)
+    (keyword? v)    (py-json-string (name v))
+    (integer? v)    (str v)
+    (number? v)     (py-float v)
+    (map? v)        (str "{"
+                         (str/join ", " (for [[k x] (sort-by (fn [[k _]] (if (keyword? k) (name k) (str k))) v)
+                                              :when (not (qualified-keyword? k))]
+                                          (str (py-json-string (if (keyword? k) (name k) (str k)))
+                                               ": " (py-json-dumps x))))
+                         "}")
+    (sequential? v) (str "[" (str/join ", " (map py-json-dumps v)) "]")
+    :else           (py-json-string (str v))))
 
-(defn- eval-token
-  [{:keys [kind body]} context js?]
-  (if js?
-    (eval-js context body (= kind :brace))
-    (if (= kind :brace)
-      (throw (ex-info "${...} requires InlineJavascriptRequirement" {:body body}))
-      (if-let [accessors (parse-parameter-reference body)]
-        (eval-parameter-reference context accessors)
-        (throw (ex-info "Non-trivial $(...) expression requires InlineJavascriptRequirement"
-                        {:body body}))))))
+(defn- scanner
+  "Find the next CWL-relevant segment of `s`: an expression `$(...)`/`${...}`
+   (respecting nesting and quoted strings) or a backslash escape. Returns
+   `[start end]` (end exclusive) or nil."
+  [^String s]
+  (let [n (count s)]
+    (loop [i 0, stack [:default], start 0]
+      (if (>= i n)
+        (if (and (> (count stack) 1)
+                 (not (and (= 2 (count stack)) (#{:backslash :dollar} (peek stack)))))
+          (throw (ex-info (str "Substitution error, unfinished block starting at position "
+                               start ": '" (subs s start) "'")
+                          {:string s :start start}))
+          nil)
+        (let [c (.charAt s i)
+              state (peek stack)]
+          (case state
+            :default
+            (cond
+              (= c \$)  (recur (inc i) (conj stack :dollar) start)
+              (= c \\)  (recur (inc i) (conj stack :backslash) start)
+              :else     (recur (inc i) stack start))
+
+            :backslash
+            (let [stack (pop stack)]
+              (if (= :default (peek stack))
+                [(dec i) (inc i)]
+                (recur (inc i) stack start)))
+
+            :dollar
+            (cond
+              (= c \() (recur (inc i) (conj stack :paren) (dec i))
+              (= c \{) (recur (inc i) (conj stack :brace) (dec i))
+              ;; not an expression: re-scan this character in the outer state
+              :else    (recur i (pop stack) start))
+
+            (:paren :brace)
+            (let [[open close] (if (= state :paren) [\( \)] [\{ \}])]
+              (cond
+                (= c open)  (recur (inc i) (conj stack state) start)
+                (= c close) (let [stack (pop stack)]
+                              (if (= :dollar (peek stack))
+                                [start (inc i)]
+                                (recur (inc i) stack start)))
+                (= c \')    (recur (inc i) (conj stack :single-quote) start)
+                (= c \")    (recur (inc i) (conj stack :double-quote) start)
+                :else       (recur (inc i) stack start)))
+
+            :single-quote
+            (cond
+              (= c \') (recur (inc i) (pop stack) start)
+              (= c \\) (recur (inc i) (conj stack :backslash) start)
+              :else    (recur (inc i) stack start))
+
+            :double-quote
+            (cond
+              (= c \") (recur (inc i) (pop stack) start)
+              (= c \\) (recur (inc i) (conj stack :backslash) start)
+              :else    (recur (inc i) stack start))))))))
+
+(defn- eval-segment
+  "Evaluate one `$(...)`/`${...}` segment (including the `$`)."
+  [^String seg context js?]
+  (let [brace? (= \{ (.charAt seg 1))
+        body (subs seg 2 (dec (count seg)))]
+    (if js?
+      (eval-js context body brace?)
+      (if brace?
+        (throw (ex-info "${...} requires InlineJavascriptRequirement" {:body body}))
+        (if-let [accessors (parse-parameter-reference body)]
+          (eval-parameter-reference context accessors)
+          (throw (ex-info "Non-trivial $(...) expression requires InlineJavascriptRequirement"
+                          {:body body})))))))
+
+(defn needs-parsing?
+  "True if `s` is a string containing `$(` or `${` (cwltool's test for
+   whether a value is evaluated at all)."
+  [s]
+  (and (string? s) (or (str/includes? s "$(") (str/includes? s "${"))))
 
 (defn evaluate
-  "Evaluate a CWL value `v` against `context` ({:inputs .. :self .. :runtime ..}).
+  "Evaluate a CWL value `v` against `context` ({:inputs .. :self .. :runtime ..}),
+   following cwltool/cwl-utils `interpolate`.
 
-   Non-strings are returned unchanged. Strings are interpolated: with no
-   expressions the (unescaped) string is returned; a string that is exactly one
-   expression returns the raw value (type preserved); a string mixing text and
-   expressions returns the concatenation with each result stringified.
+   Non-strings, and strings without `$(`/`${`, are returned unchanged.
+   Otherwise the string is (by default) whitespace-trimmed; a string that is
+   exactly one expression returns the raw value (type preserved); otherwise
+   each expression result is spliced in (strings as-is, anything else as
+   Python-style JSON) and backslash escapes apply: `\\$(` and `\\${` produce
+   a literal `$(`/`${`, and `\\\\` a single backslash.
 
-   opts: `:js?` true enables full JavaScript (InlineJavascriptRequirement)."
+   opts: `:js?` true enables full JavaScript (InlineJavascriptRequirement);
+   `:strip-whitespace?` (default true) false keeps surrounding whitespace (as
+   for InitialWorkDir entries)."
   ([v context] (evaluate v context nil))
-  ([v context {:keys [js?] :or {js? false}}]
-   (if-not (string? v)
+  ([v context {:keys [js? strip-whitespace?] :or {js? false strip-whitespace? true}}]
+   (if-not (needs-parsing? v)
      v
-     (let [tokens (tokenize v)
-           exprs  (filter map? tokens)]
-       (cond
-         (empty? exprs)
-         (apply str tokens)
+     (let [scan0 (if strip-whitespace? (str/trim v) v)]
+       (loop [^String scan scan0, parts [], first? true]
+         (if-let [[s e] (scanner scan)]
+           (let [prefix (subs scan 0 s)]
+             (if (= \$ (.charAt scan (int s)))
+               (let [r (eval-segment (subs scan s e) context js?)]
+                 (if (and (zero? s) (= e (count scan)) first?)
+                   r
+                   (recur (subs scan e)
+                          (conj parts prefix (if (string? r) r (py-json-dumps r)))
+                          false)))
+               ;; a backslash escape (three-character lookahead)
+               (let [la (subs scan s (min (count scan) (inc e)))]
+                 (cond
+                   (or (= la "\\$(") (= la "\\${"))
+                   (recur (subs scan (inc e)) (conj parts prefix (subs la 1)) false)
 
-         ;; A single expression with only surrounding whitespace keeps its raw
-         ;; type (CWL strips surrounding whitespace before this test, so a
-         ;; multi-line `${ ... }` block scalar with a trailing newline still
-         ;; returns its object rather than a JSON string).
-         (and (= 1 (count exprs))
-              (every? #(or (map? %) (str/blank? %)) tokens))
-         (eval-token (first exprs) context js?)
+                   (= \\ (.charAt ^String la 1))
+                   (recur (subs scan e) (conj parts prefix "\\") false)
 
-         :else
-         (apply str (map #(if (string? %) % (stringify (eval-token % context js?)))
-                         tokens)))))))
+                   :else
+                   (recur (subs scan e) (conj parts prefix (subs la 0 2)) false)))))
+           (apply str (conj parts scan))))))))
 
 (defn contains-expression?
   "True if `s` is a string that contains an unescaped CWL expression."
   [s]
-  (and (string? s)
-       (boolean (some map? (tokenize s)))))
+  (and (needs-parsing? s)
+       (boolean
+        (loop [^String scan s]
+          (when-let [[st e] (scanner scan)]
+            (if (= \$ (.charAt scan (int st)))
+              true
+              (let [la (subs scan st (min (count scan) (inc e)))]
+                (recur (subs scan (if (or (= la "\\$(") (= la "\\${")) (inc e) e))))))))))

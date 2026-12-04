@@ -5,7 +5,8 @@
   (:require [fleur.command-line-tool :as clt]
             [fleur.engine :as engine]
             [fleur.expression-tool :as et]
-            [fleur.preprocess :as pre]))
+            [fleur.preprocess :as pre]
+            [fleur.staging :as stg]))
 
 (defn run
   "Run an already-parsed CWL process `tool` against `provided-inputs`,
@@ -38,6 +39,8 @@
    end-to-end entry point for running a CWL document from disk."
   ([f provided-inputs] (run-file f provided-inputs {}))
   ([f provided-inputs opts]
-   (run (pre/preprocess-file f (select-keys opts [:backend :basedir]))
-        provided-inputs
-        opts)))
+   (let [doc (pre/preprocess-file f (select-keys opts [:backend :basedir]))]
+     (run doc
+          ;; job File formats may use the document's $namespaces prefixes
+          (stg/expand-formats provided-inputs (:fleur/namespaces doc))
+          opts))))

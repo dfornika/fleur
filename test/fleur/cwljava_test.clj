@@ -39,3 +39,33 @@
           result (process/run tool {:message "cwljava end-to-end"})]
       (is (zero? (:exit (:executionResult result))))
       (is (str/includes? (:out (:executionResult result)) "cwljava end-to-end")))))
+
+(defn- temp-cwl [content]
+  (let [f (io/file (System/getProperty "java.io.tmpdir") (str "fleur-cwljava-" (System/nanoTime) ".cwl"))]
+    (spit f content)
+    f))
+
+(deftest cwljava-big-integer-test
+  (testing "integers too large for a long are accepted (cwljava rejects BigInteger)"
+    (let [f (temp-cwl "cwlVersion: v1.2\nclass: CommandLineTool\nbaseCommand: echo\ninputs:\n  x:\n    type: double\n    default: 4200000000000000000000000000000000000000000\noutputs: []\n")]
+      (try
+        (is (= 4.2E42 (get-in (pre/preprocess-file (.getPath f)) [:inputs :x :default])))
+        (finally (.delete f))))))
+
+(deftest cwljava-graph-test
+  (testing "a $graph document selects #main (or the named fragment)"
+    (let [f (temp-cwl (str "cwlVersion: v1.2\n$graph:\n"
+                           "- id: main\n  class: CommandLineTool\n  baseCommand: echo\n  inputs: []\n  outputs: []\n"
+                           "- id: other\n  class: CommandLineTool\n  baseCommand: cat\n  inputs: []\n  outputs: []\n"))]
+      (try
+        (is (= "echo" (:baseCommand (pre/preprocess-file (.getPath f)))))
+        (is (= "cat" (:baseCommand (pre/preprocess-file (str (.getPath f) "#other")))))
+        (finally (.delete f))))))
+
+(deftest cwljava-format-expression-test
+  (testing "an expression-valued format is not URI-resolved"
+    (let [f (temp-cwl (str "cwlVersion: v1.2\nclass: CommandLineTool\nbaseCommand: echo\ninputs: []\n"
+                           "outputs:\n  o:\n    type: File\n    format: $(inputs.i.format)\n    outputBinding: {glob: x}\n"))]
+      (try
+        (is (= "$(inputs.i.format)" (get-in (pre/preprocess-file (.getPath f)) [:outputs :o :format])))
+        (finally (.delete f))))))

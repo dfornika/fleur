@@ -307,10 +307,14 @@
     (let [tool {:baseCommand "echo"}]
       (is (= tool (t/bind-outputs tool)))))
 
-  (testing "an output with no glob reports an error"
-    (is (= {:result {:error "No glob pattern specified"}}
+  (testing "a required File output with no glob (no match) is an error"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Did not find output file"
+                          (t/bind-outputs {:outputs {:result {:type "File"
+                                                              :outputBinding {}}}}))))
+  (testing "an optional File output with no match is null"
+    (is (= {:result nil}
            (:boundOutputs
-            (t/bind-outputs {:outputs {:result {:type "File"
+            (t/bind-outputs {:outputs {:result {:type ["null" "File"]
                                                 :outputBinding {}}}}))))))
 
 ;;; ---------------------------------------------------------------------------
@@ -494,3 +498,149 @@
       (is (zero? (:exit (:executionResult result))))
       (is (= "hello.txt" (:basename out)))
       (is (.exists (io/file (:path out)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; cwltool-compatible binding: unions, nested bindings, shell commands
+;;; ---------------------------------------------------------------------------
+
+(deftest build-command-line-compound-types-test
+  (testing "a union-typed input binds against the matching member (no crash)"
+    (is (= ["echo" "-x" "a" "b"]
+           (:commandLine
+            (t/build-command-line
+             {:baseCommand "echo"
+              :inputs {:x {:type ["null" {:type "array" :items "string"}]
+                           :value ["a" "b"]
+                           :inputBinding {:prefix "-x"}}}})))))
+  (testing "an array type's own inputBinding applies to each item"
+    (is (= ["bwa" "-YYY" "a" "-YYY" "b"]
+           (:commandLine
+            (t/build-command-line
+             {:baseCommand "bwa"
+              :inputs {:reads {:type {:type "array" :items "string"
+                                      :inputBinding {:prefix "-YYY"}}
+                               :value ["a" "b"]
+                               :inputBinding {:position 1}}}})))))
+  (testing "record field bindings nest under the record's position"
+    (is (= ["cmd" "-a" "-b" "1" "-c" "2" "-d" "-e" "3"]
+           (:commandLine
+            (t/build-command-line
+             {:baseCommand "cmd"
+              :inputs {:a {:type {:type "record"
+                                  :fields [{:name "file:///t#a/b" :type "int" :inputBinding {:prefix "-b" :position 1}}
+                                           {:name "file:///t#a/c" :type "int" :inputBinding {:prefix "-c" :position 3}}]}
+                           :value {:b 1 :c 2}
+                           :inputBinding {:prefix "-a" :position 5}}
+                       :d {:type {:type "record"
+                                  :fields [{:name "e" :type "int" :inputBinding {:prefix "-e" :position 2}}]}
+                           :value {:e 3}
+                           :inputBinding {:prefix "-d" :position 6}}}})))))
+  (testing "a null input is skipped even with a valueFrom"
+    (is (= ["cmd"]
+           (:commandLine
+            (t/build-command-line
+             {:baseCommand "cmd"
+              :inputs {:x {:type ["null" "string"] :value nil
+                           :inputBinding {:valueFrom "constant"}}}}
+             {:inputs {:x nil} :runtime {}}))))))
+
+(deftest build-command-line-position-expression-test
+  (testing "positions may be expressions; a null argument position means 0"
+    (let [tool {:baseCommand "echo"
+                :requirements [{:class "InlineJavascriptRequirement"}]
+                :inputs {:one {:type "int" :value 1 :inputBinding {:position "$(self)"}}
+                         :two {:type "int" :value 2
+                               :inputBinding {:valueFrom "c" :position "${return self+1;}"}}}
+                :arguments [{:position "${return 2;}" :valueFrom "b"}
+                            {:position "${return null;}" :valueFrom "a"}]}
+          ctx (t/evaluation-context tool {})]
+      (is (= ["echo" "a" "1" "b" "c"] (:commandLine (t/build-command-line tool ctx)))))))
+
+(deftest format-number-test
+  (is (= "0.00001" (t/format-number 0.00001)))
+  (is (= "0.0000123" (t/format-number 1.23e-05)))
+  (is (= "123000" (t/format-number 1.23e5)))
+  (is (= "4.2" (t/format-number 4.2)))
+  (is (= "42" (t/format-number 42))))
+
+(deftest shell-command-requirement-test
+  (testing "tokens are quoted and joined into one /bin/sh -c script"
+    (is (= ["/bin/sh" "-c" "echo 'a b' 'it'\"'\"'s' plain"]
+           (:commandLine
+            (t/build-command-line
+             {:baseCommand "echo"
+              :requirements [{:class "ShellCommandRequirement"}]
+              :arguments ["a b" "it's" "plain"]
+              :inputs {}})))))
+  (testing "shellQuote: false emits a token raw"
+    (is (= ["/bin/sh" "-c" "echo foo 1>&2"]
+           (:commandLine
+            (t/build-command-line
+             {:requirements [{:class "ShellCommandRequirement"}]
+              :arguments [{:valueFrom "echo foo 1>&2" :shellQuote false}]
+              :inputs {}}
+             {:inputs {} :runtime {}})))))
+  (testing "the script runs through /bin/sh"
+    (let [tool {:requirements [{:class "ShellCommandRequirement"}]
+                :arguments [{:valueFrom "expr 1 + 2 > out.txt" :shellQuote false}]
+                :inputs {}
+                :outputs {:o {:type "File" :outputBinding {:glob "out.txt"}}}}
+          out (:o (:boundOutputs (t/run tool {})))]
+      (is (= "3" (str/trim (slurp (:path out))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Output collection
+;;; ---------------------------------------------------------------------------
+
+(deftest bind-outputs-file-metadata-test
+  (testing "a globbed File carries location, size and sha1 checksum"
+    (with-temp-dir
+      (fn [dir]
+        (spit (io/file dir "hello.txt") "Hello world!\n")
+        (let [tool {:outputs {:o {:type "File" :outputBinding {:glob "hello.txt"}}}}
+              o (:o (:boundOutputs (t/bind-outputs tool {:runtime {:outdir (.getPath dir)}})))]
+          (is (= 13 (:size o)))
+          (is (= "sha1$47a013e660d408619d894b20806b1d5086aab03b" (:checksum o)))
+          (is (str/starts-with? (:location o) "file:///"))
+          (is (= ["hello" ".txt"] [(:nameroot o) (:nameext o)])))))))
+
+(deftest bind-outputs-cwl-output-json-test
+  (testing "cwl.output.json in the outdir is the output object"
+    (with-temp-dir
+      (fn [dir]
+        (spit (io/file dir "x.txt") "x")
+        (spit (io/file dir "cwl.output.json")
+              "{\"n\": 3, \"f\": {\"class\": \"File\", \"location\": \"x.txt\"}}")
+        (let [tool {:outputs {:n {:type "int"} :f {:type "File"}}}
+              out (:boundOutputs (t/bind-outputs tool {:runtime {:outdir (.getPath dir)}}))]
+          (is (= 3 (:n out)))
+          (is (= (str (io/file dir "x.txt")) (get-in out [:f :path])))
+          (is (= 1 (get-in out [:f :size]))))))))
+
+(deftest bind-outputs-directory-and-record-test
+  (testing "a Directory glob and a record output collected field by field"
+    (with-temp-dir
+      (fn [dir]
+        (.mkdirs (io/file dir "d"))
+        (spit (io/file dir "d" "a.txt") "a")
+        (spit (io/file dir "b.txt") "b")
+        (let [tool {:outputs {:d {:type "Directory" :outputBinding {:glob "d"}}
+                              :r {:type {:type "record"
+                                         :fields [{:name "file:///t#r/b" :type "File"
+                                                   :outputBinding {:glob "b.txt"}}]}}}}
+              out (:boundOutputs (t/bind-outputs tool {:runtime {:outdir (.getPath dir)}}))]
+          (is (= "Directory" (get-in out [:d :class])))
+          (is (= "b.txt" (get-in out [:r :b :basename]))))))))
+
+(deftest bind-outputs-exit-code-test
+  (testing "outputEval can read runtime.exitCode"
+    (let [tool {:outputs {:code {:type "int" :outputBinding {:outputEval "$(runtime.exitCode)"}}}
+                :executionResult {:exit 7}}]
+      (is (= 7 (:code (:boundOutputs (t/bind-outputs tool {:runtime {:outdir "/tmp"}}))))))))
+
+(deftest expand-stdin-input-test
+  (testing "an input of type stdin becomes a File read as the tool's stdin"
+    (let [tool (t/expand-std-stream-outputs
+                {:inputs {:file1 {:type "stdin"}} :outputs {}})]
+      (is (= "File" (get-in tool [:inputs :file1 :type])))
+      (is (= "$(inputs.file1.path)" (:stdin tool))))))

@@ -456,7 +456,14 @@
         inputs (id-map (:inputs workflow))
         [steps outputs] (canonicalize-sources (normalize-steps (:steps workflow))
                                               (id-map (:outputs workflow)))
-        env0 (seed-environment inputs provided-inputs job-basedir basedir)
+        env0 (let [env (seed-environment inputs provided-inputs job-basedir basedir)]
+               ;; a top-level workflow discovers its inputs' secondaryFiles
+               (if (:fleur/nested? opts)
+                 env
+                 (reduce-kv (fn [env iid spec]
+                              (update env (name iid) #(clt/param-secondary-files workflow spec %)))
+                            env
+                            inputs)))
         js? (clt/inline-javascript? workflow)
         ;; A step's job is assembled from the workflow document (step-input
         ;; `default`/`valueFrom`) and upstream outputs (already absolute), never
@@ -464,7 +471,7 @@
         ;; Run steps with :job-basedir pinned to the document base. (The
         ;; workflow's own provided-inputs were already resolved against the real
         ;; job base in seed-environment.)
-        step-opts (assoc opts :basedir basedir :job-basedir basedir)
+        step-opts (assoc opts :basedir basedir :job-basedir basedir :fleur/nested? true)
         order (step-order steps)
         run (engine/run-context opts)
         wf-name (or (some-> (:label workflow)) (some-> (:id workflow) name) "workflow")
