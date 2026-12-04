@@ -13,13 +13,19 @@
             [clojure.data.json :as json]
             [clj-yaml.core :as yaml]
             [fleur.log :as log]
-            [fleur.process :as process])
+            [fleur.process :as process]
+            [fleur.workdir :as wd])
   (:gen-class))
 
 (def version "0.1.0")
 
 (def ^:private cli-options
-  [["-o" "--outdir DIR" "Output directory for the process (default: a temp dir)"]
+  [["-o" "--outdir DIR" "Publish the final outputs into DIR (default: leave them in the work dir)"]
+   ["-w" "--workdir DIR" "Task work directory root (default: $FLEUR_WORKDIR, else ./work)"]
+   [nil  "--max-cores N" "Cores budget for concurrently running tasks (default: all)"
+    :parse-fn #(Long/parseLong %) :validate [pos? "must be positive"]]
+   [nil  "--max-ram MIB" "RAM budget in MiB for concurrently running tasks (default: all)"
+    :parse-fn #(Long/parseLong %) :validate [pos? "must be positive"]]
    [nil  "--backend NAME" "Preprocessing backend: cwljava (default), clojure, or schema-salad-tool"
     :parse-fn keyword
     :validate [#{:cwljava :clojure :schema-salad-tool} "must be cwljava, clojure, or schema-salad-tool"]]
@@ -42,6 +48,14 @@
    (and (:progress options)
         (not (:no-progress options))
         (not (:quiet options)))))
+
+(defn cli-workdir
+  "The CLI's task work directory: `--workdir`, else `$FLEUR_WORKDIR`, else
+   `./work`."
+  [options]
+  (or (:workdir options)
+      (not-empty (System/getenv "FLEUR_WORKDIR"))
+      wd/default-cli-workdir))
 
 (defn- usage [summary]
   (str/join
@@ -100,9 +114,11 @@
                            (System/exit 2))
       :else
       (let [[cwl-file job-file] arguments
-            opts (cond-> {}
-                   (:outdir options)  (assoc :outdir (:outdir options))
-                   (:backend options) (assoc :backend (:backend options)))
+            opts (cond-> {:workdir (cli-workdir options)}
+                   (:outdir options)    (assoc :outdir (:outdir options))
+                   (:backend options)   (assoc :backend (:backend options))
+                   (:max-cores options) (assoc :max-cores (:max-cores options))
+                   (:max-ram options)   (assoc :max-ram (:max-ram options)))
             console-level (cond (:quiet options)   :warn
                                 (:verbose options) :debug
                                 :else              :info)]
