@@ -924,21 +924,24 @@
 (defn- with-listings
   "Add listings to the Directories in `value` per `mode` (a parameter's
    `loadListing` overrides it)."
-  [value mode]
+  [value mode & [refresh?]]
   (cond
     (and (map? value) (= "Directory" (some-> (:class value) name)))
-    (if (or (= "no_listing" mode) (contains? value :listing) (nil? (:path value))
+    (if (or (= "no_listing" mode) (and (contains? value :listing) (not refresh?)) (nil? (:path value))
             (not (.isDirectory (io/file (:path value)))))
       value
       (assoc value :listing (listing-entries (:path value) (= "deep_listing" mode))))
-    (sequential? value) (mapv #(with-listings % mode) value)
+    (sequential? value) (mapv #(with-listings % mode refresh?) value)
     (and (map? value) (not (= "File" (some-> (:class value) name))))
-    (into (empty value) (map (fn [[k v]] [k (with-listings v mode)]) value))
+    (into (empty value) (map (fn [[k v]] [k (with-listings v mode refresh?)]) value))
     :else value))
 
 (defn load-input-listings
   "Populate `listing` on the tool's Directory inputs per loadListing (the
-   input parameter's, else the process default; see `default-load-listing`)."
+   input parameter's, else the process default; see `default-load-listing`).
+   A parameter's own `loadListing` re-reads the directory even when the value
+   already carries a listing (it may have changed since, e.g. by an in-place
+   update)."
   [tool]
   (let [default (default-load-listing tool)]
     (update tool :inputs
@@ -946,7 +949,8 @@
               (into (empty inputs)
                     (map (fn [[k input]]
                            [k (update input :value with-listings
-                                      (or (some-> (:loadListing input) name) default))])
+                                      (or (some-> (:loadListing input) name) default)
+                                      (some? (:loadListing input)))])
                          inputs))))))
 
 (defn- expand-stdin-input

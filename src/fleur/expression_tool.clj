@@ -40,6 +40,7 @@
                   (stg/resolve-inputs doc-basedir)
                   (clt/assoc-inputs-with-values provided)
                   stg/load-contents-inputs
+                  clt/load-input-listings
                   (validate/validate-inputs! {:js? (clt/inline-javascript? tool)}))
          runtime (rt/make-runtime tool opts)
          context (clt/evaluation-context tool runtime)

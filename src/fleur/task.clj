@@ -55,6 +55,7 @@
             [fleur.log :as log]
             [fleur.runtime :as rt]
             [fleur.staging :as stg]
+            [fleur.validate :as validate]
             [fleur.workdir :as wd])
   (:import [java.security MessageDigest]))
 
@@ -259,6 +260,28 @@
 (defn- task-label [tool path]
   (if (seq path) (str/join "/" (map str path)) (clt/tool-label tool)))
 
+(defn- container-required?
+  "True when DockerRequirement is under `requirements` (not just a hint)."
+  [tool]
+  (let [r (:requirements tool)]
+    (boolean (if (map? r)
+               (contains? r :DockerRequirement)
+               (some #(= "DockerRequirement" (some-> (:class %) name)) r)))))
+
+(defn- iwd-mounts
+  "Extra container mounts for InitialWorkDir entries (`staged`, the result of
+   `fleur.staging/initial-work-dir!`): an entry with an absolute entryname is
+   mounted at that path, and an in-place-updated (symlinked) entry's original
+   is mounted read-write at its own path, so the link in the outdir resolves
+   inside the container too."
+  [staged]
+  (concat
+   (for [{:keys [host container writable]} (:fleur/absolute-entries (meta staged))]
+     {:host host :container container :mode (if writable "rw" "ro")})
+   (for [[src dest] staged
+         :when (java.nio.file.Files/isSymbolicLink (.toPath (io/file dest)))]
+     {:host src :container src :mode "rw"})))
+
 (defn build
   "Build the task for a prepared `tool` within the run context in `opts`: hash
    it, prepare its work directory, stage InitialWorkDir entries (and inputs, with
@@ -303,7 +326,10 @@
             ;; InitialWorkDirRequirement stages onto the HOST outdir, so File
             ;; sources resolve to host paths; runtime.* references are consumed
             ;; inside the container, so use the container runtime there.
-            _ (stg/initial-work-dir! tool host-out (assoc host-ctx :runtime c-runtime) js?)
+            ;; absolute entrynames only when the container is required (CWL)
+            staged (stg/initial-work-dir! tool host-out (assoc host-ctx :runtime c-runtime) js?
+                                          (when (container-required? tool) (wd/path dir :iwd)))
+            spec (update spec :mounts into (iwd-mounts staged))
             built (clt/build-command-line c-tool c-ctx)
             ;; CWL: HOME = runtime.outdir, TMPDIR = runtime.tmpdir (container
             ;; side); EnvVarRequirement may override them
@@ -332,7 +358,7 @@
         ;; cwl.output.json may name container paths: map them back to out/
         {:task task :tool built :context (assoc host-ctx :container-outdir (:outdir spec))
          :container-argv cargv})
-      (let [tool (cond-> tool
+      (let [tool (cond-> (stg/stage-renamed-inputs! tool (wd/path dir :inputs))
                    (:stage-inputs? opts) (stg/stage-inputs! host-out))
             ;; InitialWorkDir entries staged from inputs: the inputs then refer
             ;; to the staged copies (as in cwltool)
@@ -493,6 +519,7 @@
                                                      :workdir (:dir task)
                                                      :run-msecs (:run-msecs result)})
                             (clt/bind-outputs context))]
+              (validate/validate-outputs! bound (:boundOutputs bound))
               (engine/count-task! run :executed)
               (record! run task (:boundOutputs bound) (:exit result))
               bound)))))))
