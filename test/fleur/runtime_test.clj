@@ -42,3 +42,16 @@
                                 "DockerRequirement"))))
   (testing "returns nil when absent"
     (is (nil? (rt/find-requirement {} "ResourceRequirement")))))
+
+(deftest make-runtime-resource-rounding-and-expressions-test
+  (testing "float resources are rounded up; Min wins over Max"
+    (let [rt (rt/make-runtime {:requirements [{:class "ResourceRequirement"
+                                               :coresMin 1.25 :coresMax 1.75
+                                               :ramMin 254.1 :tmpdirMin 255.1
+                                               :outdirMax 256.9}]})]
+      (is (= [2 255 256 257] ((juxt :cores :ram :tmpdirSize :outdirSize) rt)))))
+  (testing "resource fields may be expressions over the bound inputs"
+    (let [rt (rt/make-runtime {:inputs {:f {:value {:class "File" :size 3}}}
+                               :requirements [{:class "ResourceRequirement"
+                                               :coresMin "$(inputs.f.size)"}]})]
+      (is (= 3 (:cores rt))))))

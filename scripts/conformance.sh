@@ -10,7 +10,8 @@
 # Requirements: python3 + `pip install cwltest`, Java, Clojure CLI, git.
 #
 # Results go to target/conformance/:
-#   junit.xml    per-test results
+#   junit.xml    per-test results (stdout/stderr per test)
+#   badges/      cwltest's per-tag pass/fail lists (source of truth)
 #   errors.txt   most common failure messages (to pick work)
 #   passing.txt  sorted list of passing test ids
 #   summary.txt  pass counts per tag
@@ -28,6 +29,11 @@ timeout="${TIMEOUT:-120}"
 
 command -v cwltest >/dev/null || { echo "cwltest not found: pip install cwltest" >&2; exit 1; }
 
+# Build first: the build cleans target/, where the suite is cached.
+if [[ "${BUILD:-1}" != "0" ]]; then
+  (cd "$repo" && clojure -T:build uber >/dev/null)
+fi
+
 if [[ ! -d "$suite_dir/.git" ]]; then
   git clone -q https://github.com/common-workflow-language/cwl-v1.2.git "$suite_dir"
 fi
@@ -36,9 +42,6 @@ if [[ "$(git -C "$suite_dir" rev-parse HEAD)" != "$suite_rev" ]]; then
   git -C "$suite_dir" checkout -q "$suite_rev"
 fi
 
-if [[ "${BUILD:-1}" != "0" ]]; then
-  (cd "$repo" && clojure -T:build uber >/dev/null)
-fi
 
 rm -rf "$out" && mkdir -p "$out"
 cd "$suite_dir"
@@ -46,31 +49,41 @@ set +e
 cwltest --test conformance_tests.yaml \
         --tool "$repo/bin/cwl-runner" \
         -j "$jobs" --timeout "$timeout" \
-        --junit-xml "$out/junit.xml" \
+        --junit-xml "$out/junit.xml" --badgedir "$out/badges" \
         "$@" > "$out/cwltest.log" 2>&1
 status=$?
 set -e
 tail -1 "$out/cwltest.log"
 
 python3 - "$out" <<'PY'
+# Pass/fail comes from cwltest's badge lists (badges/<tag>.md), not junit.xml:
+# cwltest omits the <failure> element for failures with an empty message
+# (e.g. timeouts), so junit.xml over-counts passes.
 import collections, os, re, sys, xml.etree.ElementTree as ET
 out = sys.argv[1]
-root = ET.parse(os.path.join(out, "junit.xml")).getroot()
-passing, tags, errors = [], collections.defaultdict(lambda: [0, 0]), collections.Counter()
-for tc in root.iter("testcase"):
-    tid = tc.get("file")
-    ok = not any(c.tag in ("failure", "error", "skipped") for c in tc)
-    if ok:
-        passing.append(tid)
-    for t in ["all"] + [t.strip() for t in (tc.get("class") or "").split(",") if t.strip()]:
-        tags[t][0] += ok; tags[t][1] += 1
-    if not ok:
-        err = tc.findtext("system-err") or ""
-        m = re.findall(r"cwl-runner error: (.*)", err)
-        msg = m[-1] if m else ("(no cwl-runner error; wrong output or timeout)")
-        errors[re.sub(r"(/[^\s:'\"]+)+", "<path>", msg)[:140]] += 1
+bd = os.path.join(out, "badges")
+def lists(tag):
+    res, cur = {"passed": [], "failed": [], "unsupported": []}, None
+    for line in open(os.path.join(bd, tag + ".md")):
+        m = re.match(r"## List of (\w+) tests", line)
+        if m: cur = m.group(1); continue
+        m = re.match(r"- \[([^\]]+)\]", line)
+        if m and cur in res: res[cur].append(m.group(1))
+    return res
+tags = sorted(f[:-3] for f in os.listdir(bd) if f.endswith(".md"))
+table = {}
+for t in tags:
+    l = lists(t); n = sum(len(v) for v in l.values())
+    table[t] = (len(l["passed"]), n)
+passing = set(lists("all")["passed"])
 open(os.path.join(out, "passing.txt"), "w").write("".join(p + "\n" for p in sorted(passing)))
-lines = [f"{t:<36} {p:>4}/{n:<4} {100*p//n:>3}%" for t, (p, n) in sorted(tags.items(), key=lambda kv: (kv[0] != "all", kv[0]))]
+errors = collections.Counter()
+for tc in ET.parse(os.path.join(out, "junit.xml")).getroot().iter("testcase"):
+    if tc.get("file") in passing: continue
+    m = re.findall(r"cwl-runner error: (.*)", tc.findtext("system-err") or "")
+    msg = m[-1] if m else "(no cwl-runner error; wrong output or timeout)"
+    errors[re.sub(r"(/[^\s:'\"]+)+", "<path>", msg)[:140]] += 1
+lines = [f"{t:<36} {p:>4}/{n:<4} {100*p//n:>3}%" for t, (p, n) in sorted(table.items(), key=lambda kv: (kv[0] != "all", kv[0]))]
 open(os.path.join(out, "summary.txt"), "w").write("\n".join(lines) + "\n")
 top = [f"{n:>4}  {m}" for m, n in errors.most_common(25)]
 open(os.path.join(out, "errors.txt"), "w").write("\n".join(top) + "\n")

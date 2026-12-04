@@ -65,7 +65,7 @@
     (is (= "/out/4" (expr/evaluate "$(runtime.outdir)/$(runtime.cores)" ctx))))
 
   (testing "embedded non-scalar is JSON encoded"
-    (is (= "f=[10,20,30]" (expr/evaluate "f=$(inputs.xs)" ctx))))
+    (is (= "f=[10, 20, 30]" (expr/evaluate "f=$(inputs.xs)" ctx))))
 
   (testing "a string with no expression is returned unchanged"
     (is (= "just text" (expr/evaluate "just text" ctx))))
@@ -123,3 +123,45 @@
   (is (false? (expr/contains-expression? "no expressions here")))
   (is (false? (expr/contains-expression? "\\$(escaped)")))
   (is (false? (expr/contains-expression? 42))))
+
+(deftest js-object-literal-expression-test
+  (testing "$(...) is evaluated as an expression, so an object literal works"
+    (is (= {:output 42}
+           (expr/evaluate "$({'output': parseInt('42')})" {} {:js? true})))))
+
+(deftest expression-lib-test
+  (testing "expressionLib definitions are available to expressions"
+    (is (= 6 (expr/evaluate "$(triple(2))"
+                            {:fleur/expression-lib ["function triple(x) { return 3 * x; }"]}
+                            {:js? true})))))
+
+(deftest parameter-reference-escapes-test
+  (testing "escaped quotes in bracketed keys, null, and array .length"
+    (let [ctx {:inputs {:bar {(keyword "b'az") 1 (keyword "b\"az") 2} :xs [1 2 3]}}]
+      (is (= 1 (expr/evaluate "$(inputs.bar['b\\'az'])" ctx)))
+      (is (= 2 (expr/evaluate "$(inputs.bar[\"b\\\"az\"])" ctx)))
+      (is (nil? (expr/evaluate "$(null)" ctx)))
+      (is (= 3 (expr/evaluate "$(inputs.xs.length)" ctx))))))
+
+(deftest interpolate-escapes-and-whitespace-test
+  (let [ctx {:inputs {:x "v" :n 3 :o {:b 1 :a [1.5 "s"]}}}]
+    (testing "backslash escapes follow cwl-utils interpolate"
+      (is (= "$(inputs.x)" (expr/evaluate "\\$(inputs.x)" ctx)))
+      (is (= "a \\ v" (expr/evaluate "a \\\\ $(inputs.x)" ctx)))
+      (is (= "\\q v" (expr/evaluate "\\q $(inputs.x)" ctx))))
+    (testing "non-string results are spliced as Python-style sorted JSON"
+      (is (= "o={\"a\": [1.5, \"s\"], \"b\": 1}" (expr/evaluate "o=$(inputs.o)" ctx))))
+    (testing "whitespace is stripped by default, kept on request"
+      (is (= 3 (expr/evaluate "  $(inputs.n)\n" ctx)))
+      (is (= "$(inputs.n)\n" (str "$(inputs.n)" "\n")))
+      (is (= "3\n" (expr/evaluate "$(inputs.n)\n" ctx {:strip-whitespace? false}))))))
+
+(deftest py-json-dumps-test
+  (is (= "[1, 2.0, null, true, \"\\u00e9\"]" (expr/py-json-dumps [1 2.0 nil true "é"])))
+  (is (= "1e-05" (expr/py-json-dumps 1e-5))))
+
+(deftest js-array-apply-test
+  (testing "Array.apply over an array-like works (Rhino language version 1.7)"
+    (is (= {:o [0 1 2]}
+           (expr/evaluate "${return {'o': Array.apply(null, {length: inputs.i}).map(Number.call, Number)};}"
+                          {:inputs {:i 3}} {:js? true})))))

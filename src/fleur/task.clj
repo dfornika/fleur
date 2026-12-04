@@ -161,6 +161,12 @@
         host-tmp (wd/path dir :tmpdir)
         runtime (rt/make-runtime tool (merge (select-keys opts [:cores :ram])
                                              {:outdir host-out :tmpdir host-tmp}))
+        ;; input secondaryFiles (discovered for top-level runs only) and
+        ;; Directory listings per loadListing
+        tool (-> tool
+                 (clt/add-input-secondary-files (clt/evaluation-context tool runtime)
+                                                (not (:fleur/nested? opts)))
+                 clt/load-input-listings)
         label (task-label tool path)
         ev (fn [v ctx] (when v (expr/evaluate v ctx {:js? js?})))
         base {:id hash :hash hash :cache-key ckey :label label :path path :dir dir
@@ -177,7 +183,9 @@
             ;; inside the container, so use the container runtime there.
             _ (stg/initial-work-dir! tool host-out (assoc host-ctx :runtime c-runtime) js?)
             built (clt/build-command-line c-tool c-ctx)
-            env (or (clt/env-vars tool c-ctx js?) {})
+            ;; CWL: HOME = runtime.outdir, TMPDIR = runtime.tmpdir (container
+            ;; side); EnvVarRequirement may override them
+            env (merge (clt/cwl-env c-runtime) (clt/env-vars tool c-ctx js?))
             spec (assoc spec
                         :network? (container/network-enabled? tool c-ctx js?)
                         :env env
@@ -198,13 +206,18 @@
                         :staged (vec (sort (.list (io/file host-out)))))
             cargv (container/wrap-argv spec argv)]
         (wd/write! task cargv)
-        {:task task :tool built :context host-ctx :container-argv cargv})
+        ;; cwl.output.json may name container paths: map them back to out/
+        {:task task :tool built :context (assoc host-ctx :container-outdir (:outdir spec))
+         :container-argv cargv})
       (let [tool (cond-> tool
                    (:stage-inputs? opts) (stg/stage-inputs! host-out))
+            ;; InitialWorkDir entries staged from inputs: the inputs then refer
+            ;; to the staged copies (as in cwltool)
+            staged (stg/initial-work-dir! tool host-out (clt/evaluation-context tool runtime) js?)
+            tool (update tool :inputs stg/remap-paths staged)
             ctx (clt/evaluation-context tool runtime)
-            _ (stg/initial-work-dir! tool host-out ctx js?)
             built (clt/build-command-line tool ctx)
-            env (or (clt/env-vars tool ctx js?) {})
+            env (merge (clt/cwl-env runtime) (clt/env-vars tool ctx js?))
             task (assoc base
                         :argv (vec (:commandLine built))
                         :env env

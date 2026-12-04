@@ -37,7 +37,8 @@ Keep it current: tick items off and update the scoreboard as work lands.
 
 | date       | all          | required | command_line_tool | workflow | notes            |
 |------------|--------------|----------|-------------------|----------|------------------|
-| 2026-12-04 | 110/378 (29%) | 20/84    | 36/195            | 71/173   | Phase 0 baseline |
+| 2026-12-04 | 84/378 (22%)  | —        | —                 | —        | Phase 0 baseline (corrected: the first harness over-counted 26 phantom passes from junit.xml) |
+| 2026-12-04 | 303/378 (80%) | 76/84    | 173/195           | 122/173  | WP-ENGINE + WP-CLT-1 |
 
 ## Phase 0: Measure ✅
 - ✅ `scripts/conformance.sh` + committed baseline `conformance/passing.txt`.
@@ -119,6 +120,22 @@ Driven by `target/conformance/errors.txt` and the per-tag table. Rough groups:
 
 Target: all `required` tests, then everything except features we choose to
 skip deliberately (each such skip documented).
+
+Notes from WP-CLT-1 (110 -> 329/378; required 83/84):
+- Done: cwltool-style binding/command line (`bind_input`/`generate_arg`),
+  ShellCommandRequirement, output collection (`collect_output`: location,
+  size, checksum, Directory listings, cwl.output.json, records), `fleur.types`
+  for compound/union/SchemaDef types, cwl-utils interpolation port, input
+  secondaryFiles/loadListing, IWD per v1.2, HOME/TMPDIR, ResourceRequirement
+  rounding/expressions, cwljava `$graph`/big ints, ExpressionTool literals.
+- Left for CLT: InplaceUpdate (needs writable/symlinked inputs), staging inputs
+  under their `basename` with secondaryFiles alongside (dir4-style, IWD
+  passthrough with renamed basename), absolute IWD entrynames under Docker,
+  `--mount` for paths containing colons, networkaccess (docker network),
+  EnvVarRequirement/requirements in the input object (`cwl:requirements`).
+- Left for WF: `pickValue` (~20), embedded subworkflow ids treated as a cycle
+  (5), workflow-level loadContents (3), step requirement overrides,
+  per-step output name collisions when publishing.
 
 ## Phase 3: HPC (main deployment target)
 - **WP-APPTAINER**: Apptainer/Singularity runtime: `docker://` images pulled

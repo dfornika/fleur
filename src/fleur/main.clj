@@ -9,11 +9,13 @@
    (JSON or YAML); with no job file, declared defaults are used."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [clojure.walk :as walk]
             [clojure.tools.cli :as cli]
             [clojure.data.json :as json]
             [clj-yaml.core :as yaml]
             [fleur.log :as log]
             [fleur.process :as process]
+[fleur.staging :as stg]
             [fleur.workdir :as wd])
   (:gen-class))
 
@@ -99,6 +101,28 @@
          opts (merge {:basedir doc-basedir :job-basedir job-basedir} opts)]
      (:boundOutputs (process/run-file cwl-file (load-job job-file) opts)))))
 
+(defn- json-number
+  "Big integral doubles (beyond the exact long range, e.g. a YAML integer
+   literal 4200000000000000000000000000000000000000000 that went through a
+   double) are written as exact decimal integers using their shortest
+   representation, as cwltool (which keeps Python ints) would."
+  [x]
+  (if (and (instance? Double x)
+           (not (Double/isInfinite x)) (not (Double/isNaN x))
+           (>= (Math/abs (double x)) 1e17)
+           (== x (Math/rint x)))
+    (.toBigInteger (BigDecimal/valueOf (double x)))
+    x))
+
+(defn output-json
+  "Render a process's output object as the JSON printed by the CLI: File and
+   Directory objects are completed (`file://` location, size, sha1 checksum,
+   deep Directory listing; see `fleur.staging/finalize-output`)."
+  [result]
+  (json/write-str (->> (stg/finalize-output result)
+                       (walk/postwalk json-number))
+                  :escape-slash false))
+
 (defn -main [& args]
   (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)]
     (cond
@@ -128,7 +152,7 @@
         (try
           (let [result (run-document cwl-file job-file opts)]
             (log/shutdown!)                     ; flush stderr/file before the result
-            (println (json/write-str result))
+            (println (output-json result))
             (flush)
             (System/exit 0))
           (catch Throwable e
