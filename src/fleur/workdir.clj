@@ -13,6 +13,7 @@
      .command.log   the wrapper's own output (e.g. bash errors)
      .exitcode      the command's exit status, written by .command.run
      .task.edn      the task description (see `fleur.task`)
+     .outputs.edn   the bound outputs of a successful task (see `fleur.cache`)
      out/           runtime.outdir, the tool's working directory
      tmp/           runtime.tmpdir
 
@@ -43,6 +44,7 @@
    :log         ".command.log"
    :exitcode    ".exitcode"
    :task        ".task.edn"
+   :outputs     ".outputs.edn"
    :outdir      "out"
    :tmpdir      "tmp"})
 
@@ -63,10 +65,16 @@
       (doseq [c (.listFiles f)] (delete-tree! c))))
   (.delete f))
 
+(defn delete-dir!
+  "Remove the directory tree `dir` (symlinks are removed, never followed)."
+  [dir]
+  (delete-tree! (io/file dir)))
+
 (defn prepare-dir!
   "Create a fresh task directory `dir` with empty `out/` and `tmp/`. A stale
-   directory from an earlier attempt at the same hash is removed first (task
-   reuse is the job of `--resume`, not yet implemented). Returns `dir`."
+   directory from an earlier attempt at the same hash is removed first (reusing
+   earlier tasks is the job of `--resume`, which looks them up by cache key —
+   see `fleur.cache` — and never runs in their directories). Returns `dir`."
   [dir]
   (let [f (io/file dir)]
     (when (.exists f)

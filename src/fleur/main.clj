@@ -22,6 +22,10 @@
 (def ^:private cli-options
   [["-o" "--outdir DIR" "Publish the final outputs into DIR (default: leave them in the work dir)"]
    ["-w" "--workdir DIR" "Task work directory root (default: $FLEUR_WORKDIR, else ./work)"]
+   [nil  "--resume [RUN]" "Reuse unchanged tasks of an earlier run in the work dir: the last one, or RUN (a run name or session id)"]
+   [nil  "--cache MODE" "Cache keys identify input files by: standard (path+size+mtime, default) or deep (contents)"
+    :parse-fn keyword
+    :validate [#{:standard :deep} "must be standard or deep"]]
    [nil  "--max-cores N" "Cores budget for concurrently running tasks (default: all)"
     :parse-fn #(Long/parseLong %) :validate [pos? "must be positive"]]
    [nil  "--max-ram MIB" "RAM budget in MiB for concurrently running tasks (default: all)"
@@ -36,6 +40,22 @@
    ["-q" "--quiet" "Quiet: only warnings and errors on stderr"]
    ["-h" "--help" "Show this help and exit"]
    ["-V" "--version" "Show version and exit"]])
+
+(defn normalize-resume-args
+  "Make `--resume`'s argument optional for tools.cli: a bare `--resume` (next
+   token is an option, an existing file, or nothing) becomes `--resume=` (the
+   last run); `--resume RUN` becomes `--resume=RUN`."
+  [args]
+  (loop [[a & more :as args] args, out []]
+    (cond
+      (empty? args) out
+      (= a "--") (into out args)
+      (= a "--resume")
+      (let [nxt (first more)]
+        (if (and nxt (not (str/starts-with? nxt "-")) (not (.exists (io/file nxt))))
+          (recur (rest more) (conj out (str "--resume=" nxt)))
+          (recur more (conj out "--resume="))))
+      :else (recur more (conj out a)))))
 
 (defn- progress-enabled?
   "Whether to show the live progress display. Conservative default: off unless
@@ -100,7 +120,8 @@
      (:boundOutputs (process/run-file cwl-file (load-job job-file) opts)))))
 
 (defn -main [& args]
-  (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)]
+  (let [{:keys [options arguments errors summary]}
+        (cli/parse-opts (normalize-resume-args args) cli-options)]
     (cond
       (:help options)    (do (println (usage summary)) (System/exit 0))
       (:version options) (do (println "cwl-runner (Fleur)" version) (System/exit 0))
@@ -114,7 +135,13 @@
                            (System/exit 2))
       :else
       (let [[cwl-file job-file] arguments
-            opts (cond-> {:workdir (cli-workdir options)}
+            opts (cond-> {:workdir (cli-workdir options)
+                          :document (.getPath (.getAbsoluteFile (io/file cwl-file)))
+                          :command-line (vec args)}
+                   (contains? options :resume) (assoc :resume (if (str/blank? (:resume options))
+                                                                true
+                                                                (:resume options)))
+                   (:cache options)     (assoc :cache (:cache options))
                    (:outdir options)    (assoc :outdir (:outdir options))
                    (:backend options)   (assoc :backend (:backend options))
                    (:max-cores options) (assoc :max-cores (:max-cores options))
