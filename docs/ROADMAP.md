@@ -137,6 +137,26 @@ Notes from WP-CLT-1 (110 -> 329/378; required 83/84):
   (5), workflow-level loadContents (3), step requirement overrides,
   per-step output name collisions when publishing.
 
+Notes from WP-WF-1 (303 -> 350/378; workflow 166/173, conditional 46/46,
+multiple_input 35/35, scatter 42/42, subworkflow 17/17, step_input 20/20,
+input_object_requirements 3/3, multiple 4/4):
+- Done: `pickValue` on step inputs and workflow outputs (after `linkMerge`,
+  with the required failures); single-item source lists not wrapped; a minimal
+  workflow-output check (array into a non-array type fails); inline
+  sub-workflow sources resolved per scope in `fleur.preprocess`
+  (`resolve-workflow-refs`), fixing the spurious "cycle" for nested steps that
+  reuse an enclosing step id; workflow/step-input `loadContents`;
+  `nested_crossproduct` with an empty inner input (`[[] []]`); step-level
+  requirements/hints with process > step > workflow precedence and
+  requirements beating hints; `cwl:requirements` in the input object
+  (`fleur.process/apply-job-requirements`).
+- Left for WF: `wf_step_access_undeclared_param` (needs step jobs restricted to
+  the run process's declared inputs *and* parameter references to a missing
+  field to be an error, as in cwltool), `staging-basename` (a File renamed by
+  an ExpressionTool must be staged under its new basename), InplaceUpdate
+  (`modify_*_content`), `invalid_syntax_*_workflow` (version-mixing
+  validation), `Operation`.
+
 ## Phase 3: HPC (main deployment target)
 - **WP-APPTAINER**: Apptainer/Singularity runtime: `docker://` images pulled
   into a SIF cache (`--singularity-cache`), `--bind` for inputs/outdir/tmpdir,
