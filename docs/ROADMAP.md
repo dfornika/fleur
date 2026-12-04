@@ -1,0 +1,151 @@
+# Fleur roadmap: a robust, user-friendly CWL engine
+
+Goal: a "Nextflow for CWL". It should be a spec-complete CWL v1.2 runner with a
+real execution engine: concurrent dataflow scheduling, pluggable executors
+(local → **SLURM** → AWS Batch), pluggable container runtimes (Docker →
+**Apptainer**), `--resume` via task caching, and good run feedback (progress,
+trace/report, actionable errors).
+
+Fleur is implemented against the spec, measured by the official conformance
+suite. This file is the shared brief for the people and agents working on it.
+Keep it current: tick items off and update the scoreboard as work lands.
+
+## Ground rules (for every work package)
+
+- **Spec first.** The normative definitions live in `docs/cwl-v1.2/*.yml`; the
+  prose spec is at <https://www.commonwl.org/v1.2/>. When behaviour is
+  ambiguous, cwltool (the reference runner) is the tie-breaker.
+- **Measure with the conformance suite.** `scripts/conformance.sh` (needs
+  `pip install cwltest`) builds the uberjar, runs the CWL v1.2 suite, and prints
+  a per-tag pass table, the most common failure messages, and a diff against
+  the committed baseline `conformance/passing.txt` (newly passing tests and
+  **regressions**). Useful variants:
+  - `BUILD=0 scripts/conformance.sh -n 1-30`: a subset, without a rebuild.
+  - `scripts/conformance.sh --tags shell_command`: one tag.
+  - Run a single test by hand: `cd target/cwl-v1.2 && ../../bin/cwl-runner
+    --outdir /tmp/o tests/<tool>.cwl tests/<job>.json`.
+  
+  A work package must not regress passing tests. When it's done, promote the
+  baseline: `cp target/conformance/passing.txt conformance/passing.txt`.
+- **Unit tests stay green**: `clojure -X:test`. Add tests for new behaviour.
+- **Docker** tests need a daemon (`dockerd >/tmp/dockerd.log 2>&1 &`). Docker
+  Hub may answer 429 (rate limit); retry.
+- Keep `CLAUDE.md` accurate when architecture changes.
+- Commit in small, well-described steps.
+
+## Scoreboard
+
+| date       | all          | required | command_line_tool | workflow | notes            |
+|------------|--------------|----------|-------------------|----------|------------------|
+| 2026-12-04 | 110/378 (29%) | 20/84    | 36/195            | 71/173   | Phase 0 baseline |
+
+## Phase 0: Measure ✅
+- ✅ `scripts/conformance.sh` + committed baseline `conformance/passing.txt`.
+
+## Phase 1: Engine core
+
+Today a run happens in-process and sequentially: `workflow/run` topologically
+sorts the steps and calls `process/run` for each one, and
+`command-line-tool/run` shells out with `clojure.java.shell`. Phase 1 turns this
+into a real engine. Everything later (SLURM, Apptainer, resume, reports) builds
+on these seams.
+
+### 1a. Task + work directory + executor seam (WP-ENGINE) ✅
+- **Task**: a fully resolved CommandLineTool invocation as plain data: id/label,
+  `:hash`, the argv (or shell script under ShellCommandRequirement), env,
+  stdin/stdout/stderr, staged inputs/InitialWorkDir entries, container spec,
+  resources (`cores`, `ram`, `outdirMin`, `tmpdirMin`, time limit),
+  `successCodes`. Building a task is separate from running it.
+- **Work directory**, Nextflow style: `<workdir>/<hh>/<rest-of-hash>/` holding
+  - `.command.sh`: the tool's command line,
+  - `.command.run`: a self-contained bash wrapper that sets up the env,
+    stdin/stdout/stderr redirection and the container invocation, runs
+    `.command.sh`, and writes `.exitcode`,
+  - `.command.out` / `.command.err` / `.exitcode` / `.task.edn`,
+  - `out/` (= `runtime.outdir`, the tool's cwd) and `tmp/` (= `runtime.tmpdir`).
+  
+  Executing a generated wrapper script, not argv from the JVM, keeps local,
+  SLURM and Batch uniform: every executor just runs `.command.run` somewhere.
+  The workdir is `--workdir DIR` (env `FLEUR_WORKDIR`, default `./work`). On
+  completion, the final workflow outputs are copied/linked into `--outdir`
+  (cwltool semantics), and the output JSON references them there.
+- **Executor protocol** (`fleur.executor`): `(submit! ex task) →
+  CompletableFuture<result>` (result = exit code + timings), `(cancel! ex
+  task-id)`, `(shutdown! ex)`. Each executor owns its own queueing/throttling.
+  A `local` executor runs `.command.run` with `ProcessBuilder` on **virtual
+  threads**, admitting tasks against a cores/RAM budget (default: the machine).
+- **Container runtime protocol** (`fleur.container`): it contributes the
+  container prefix/mounts/user/network to `.command.run`. Move the existing
+  `fleur.docker` logic behind it; `apptainer` comes in Phase 3.
+- Output collection (`bind-outputs`) reads from the task's `out/`.
+- Done: `fleur.task` (build vs run; `:cache-key` = content hash, work-dir
+  `:hash` = cache-key + session id + task path), `fleur.workdir`,
+  `fleur.executor` + `fleur.executor.local` (virtual threads, cores/RAM
+  admission, clamping, cancel, ToolTimeLimit), `fleur.container` (`:docker`
+  engine; mounts as data), `fleur.engine` (`with-run`, `publish-outputs`).
+  `.command.sh` is what runs locally; under a container `.command.run` puts the
+  tool argv directly after the container prefix (no shell needed in the image).
+
+### 1b. Dataflow scheduler (WP-ENGINE) ✅
+- Replace the sequential topological loop with a dataflow scheduler: a step
+  becomes ready once all its sources are available, and ready steps and scatter
+  jobs run concurrently (bounded by the executor). ExpressionTools and `when`
+  guards evaluate in-process. Sub-workflows nest naturally.
+- Fail fast: on a task failure, cancel in-flight tasks and report the failure
+  (later: `--keep-going`).
+- Lifecycle events go through `fleur.log` (the progress display must cope with
+  several running steps at once).
+- Done: step futures on virtual threads (`fleur.engine/after`), scatter jobs
+  concurrent, fail fast via the run's in-flight set; progress shows one live
+  line per running step.
+
+### 1c. Caching and `--resume` (WP-RESUME, after 1a/1b)
+- Task hash = hash of (canonical tool doc, input values with file identity
+  (path + size + mtime by default; `--cache=deep` hashes contents), container
+  image, relevant env/requirements).
+- On `--resume`, a task whose work dir holds a success `.exitcode` and recorded
+  outputs (`.outputs.json`) is reused, not rerun. Log cache hits distinctly.
+
+## Phase 2: Conformance push (parallel WPs by area)
+Driven by `target/conformance/errors.txt` and the per-tag table. Rough groups:
+- **WP-CLT**: command-line tool semantics: type handling crashes,
+  ShellCommandRequirement, EnvVar under Docker, input validation/type checking,
+  secondaryFiles on inputs, SchemaDefRequirement, `loadListing`,
+  InplaceUpdate, resource requirements, output validation, IWD edge cases.
+- **WP-WF**: workflow semantics: `pickValue`, `Operation`, scatter/valueFrom
+  edge cases, `MultipleInputFeatureRequirement` corners, sub-workflows.
+- **WP-EXPR**: expressions and loading: `expressionLib`, `$include`, JS
+  function-body expressions, format checking, mixed versions.
+
+Target: all `required` tests, then everything except features we choose to
+skip deliberately (each such skip documented).
+
+## Phase 3: HPC (main deployment target)
+- **WP-APPTAINER**: Apptainer/Singularity runtime: `docker://` images pulled
+  into a SIF cache (`--singularity-cache`), `--bind` for inputs/outdir/tmpdir,
+  `--containall`/`--cleanenv`, `--pwd`, network isolation, `--nv` for GPUs.
+- **WP-SLURM**: SLURM executor: render `.command.run` with an `#SBATCH`
+  header (`--cpus-per-task`, `--mem`, `--time` from ResourceRequirement /
+  ToolTimeLimit; partition/account/qos from config), `sbatch --parsable`,
+  batched `squeue`/`sacct` polling, submission rate limiting and queue-size
+  caps, `scancel` on cancellation, exit-code retrieval via `.exitcode` on the
+  shared filesystem (with tolerance for NFS lag). Tests use a fake
+  `sbatch`/`squeue`/`sacct` shim; manual verification on a real cluster.
+- **WP-CONFIG**: config profiles in the spirit of `nextflow.config`
+  (YAML, `fleur.yml` in the project dir + `~/.fleur/config.yml`; `--profile`):
+  executor, queue limits, container runtime, per-step resource overrides by
+  step id/glob, retry policy (`maxRetries`, resource escalation on OOM/timeout).
+
+## Phase 4: UX
+- `fleur run` CLI (keep `cwl-runner` compatibility for conformance).
+- Trace file (`trace.tsv`: task, hash, status, exit, duration, cpu/mem where
+  known), HTML run report + timeline, DAG rendering (ubergraph → dot/mermaid).
+- `fleur log` (list past runs, show a task's dir/command/stderr) and `fleur
+  clean`.
+- Error messages that show the failing step, command, stderr tail and work dir.
+- Input validation before any task launches (types, missing files) with
+  readable messages.
+
+## Phase 5 (stretch): AWS Batch
+- S3 staging layer (inputs/outputs as `s3://` URIs), Batch job definitions and
+  queues, a wrapper that stages in/out on the worker, and spot-retry handling.
