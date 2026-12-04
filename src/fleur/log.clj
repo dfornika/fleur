@@ -54,7 +54,8 @@
    State:
      {:total-steps n :completed k :run-start ms :depth d :done? bool
       :running {key {:step :class :scatter {:done :n} :start ms}}
-      :order   [key ...]}                 ; running steps, in start order
+      :order   [key ...]                  ; running steps, in start order
+      :jobs    {workdir :pending|:running}} ; batch-scheduler jobs (SLURM)
    Several steps may run at once (dataflow scheduling). Nested sub-workflows add
    their steps to `:total-steps`; the run is done when the outermost workflow
    finishes."
@@ -83,6 +84,8 @@
                              state)
       (::step-done
        ::step-skipped)   (-> state (update :completed (fnil inc 0)) drop-step)
+      ::task-state       (assoc-in state [:jobs (:workdir d)] (:state d))
+      ::task-done        (update state :jobs dissoc (:workdir d))
       ::workflow-done    (let [depth (dec (:depth state 1))]
                            (if (pos? depth)
                              (assoc state :depth depth)
@@ -108,7 +111,12 @@
         total   (:total-steps state)
         done    (:completed state 0)
         running (keep (:running state) (:order state))
-        tasks   (fn [scatter] (str "tasks " (:done scatter) "/" (:n scatter)))]
+        tasks   (fn [scatter] (str "tasks " (:done scatter) "/" (:n scatter)))
+        ;; batch-scheduler jobs (SLURM): how many wait in the queue / run
+        jobs    (vals (:jobs state))
+        queue   (when (seq jobs)
+                  (let [f (frequencies jobs)]
+                    (str "jobs: " (get f :pending 0) " pending · " (get f :running 0) " running")))]
     (case (count running)
       0 nil
       1 (let [{:keys [step scatter]} (first running)
@@ -116,14 +124,16 @@
               parts (cond-> [frame (str step)]
                       scatter (conj (tasks scatter))
                       true    (conj (str idx (when total (str "/" total)) " steps"))
+                      queue   (conj queue)
                       true    (conj (fmt-elapsed elapsed)))]
           (str "[fleur] " (str/join "   " parts)))
       (let [shown (take max-live-steps running)
             more  (- (count running) (count shown))
-            head  (str "[fleur] " (str/join "   " [frame
-                                                   (str done (when total (str "/" total)) " steps done")
-                                                   (str (count running) " running")
-                                                   (fmt-elapsed elapsed)]))
+            head  (str "[fleur] " (str/join "   " (cond-> [frame
+                                                              (str done (when total (str "/" total)) " steps done")
+                                                              (str (count running) " running")]
+                                                       queue (conj queue)
+                                                       true  (conj (fmt-elapsed elapsed)))))
             line  (fn [{:keys [step scatter start]}]
                     (str "[fleur]     ▸ "
                          (str/join "   " (cond-> [(str step)]
@@ -143,7 +153,7 @@
    events only update the live line (or are file-only)."
   #{::workflow-start ::step-done ::step-skipped ::image-pull ::tool-failed
     ::resources-clamped ::workflow-done ::run-start ::run-summary ::task-cached
-    ::cache-warning})
+    ::cache-warning ::config-warning ::task-retry ::executor-warning})
 
 (defn progress-handler
   "A Telemere handler fn that renders live progress to `writer` (stderr).
@@ -338,12 +348,69 @@
 (defn run-start!
   "A top-level run started: its generated name, run (session) id and, when
    resuming, the run it resumes."
-  [{:keys [name run-id resumed-from cache-mode] :as data}]
+  [{:keys [name run-id resumed-from cache-mode executor container-engine profiles] :as data}]
   (t/event! ::run-start
             {:level :info :data data
              :msg (str "run " name " (session " run-id ")"
+                       (when executor (str " · executor " (clojure.core/name executor)))
+                       (str " · containers " (clojure.core/name (or container-engine :docker)))
+                       (when (seq profiles) (str " · profile " (str/join "," profiles)))
                        (when resumed-from (str " · resuming " (:name resumed-from)))
                        (when (= :deep cache-mode) " · cache=deep"))}))
+
+(defn config-warning!
+  "Something about the run configuration the user should know."
+  [{:keys [message] :as data}]
+  (t/event! ::config-warning
+            {:level :warn :data data
+             :msg (str "! " message)}))
+
+;;; Retries, batch-scheduler jobs, container images
+
+(defn- fmt-res [{:keys [cores ram time-limit]}]
+  (str/join ", " (cond-> []
+                   cores (conj (str cores " cpus"))
+                   ram (conj (str ram " MiB"))
+                   time-limit (conj (str (long time-limit) "s")))))
+
+(defn task-retry!
+  "A failed task is retried (attempt `attempt` of `max-attempts`), possibly
+   with escalated resources."
+  [{:keys [step attempt max-attempts reason exit resources] :as data}]
+  (t/event! ::task-retry
+            {:level :warn :data data
+             :msg (str "↻ " step " failed ("
+                       (if reason (clojure.core/name reason) (str "exit " exit))
+                       "); retrying, attempt " attempt "/" max-attempts
+                       (when resources (str " with " (fmt-res resources))))}))
+
+(defn task-submitted!
+  "A task was submitted to a batch scheduler as job `job-id`."
+  [{:keys [step job-id workdir] :as data}]
+  (t/event! ::task-submitted
+            {:level :debug :data data
+             :msg (str "job " job-id " ← " step " (" workdir ")")}))
+
+(defn task-state!
+  "A batch job changed queue state (`:pending`, `:running`)."
+  [{:keys [step job-id state] :as data}]
+  (t/event! ::task-state
+            {:level :debug :data data
+             :msg (str "job " job-id " " step " " (clojure.core/name state))}))
+
+(defn executor-warning!
+  "A transient executor problem (e.g. a failed squeue poll or sbatch retry)."
+  [{:keys [message] :as data}]
+  (t/event! ::executor-warning
+            {:level :warn :data data
+             :msg (str "! " message)}))
+
+(defn image-ready!
+  "A container image is available (e.g. an Apptainer SIF in the cache)."
+  [{:keys [image path] :as data}]
+  (t/event! ::image-ready
+            {:level :debug :data data
+             :msg (str "image " image " → " path)}))
 
 (defn task-cached!
   "A task was not executed: an identical earlier task's outputs were reused."

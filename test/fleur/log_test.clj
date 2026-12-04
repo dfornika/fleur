@@ -133,6 +133,19 @@
                  :order ["build_db"]}]
       (is (= "[fleur] ⠋   build_db   1/3 steps   0:00"
              (log/render-live state 812)))))
+  (testing "SLURM jobs: queue state counts (from task-state events, dropped on task-done)"
+    (let [sig (fn [id d] {:id id :data d})
+          st (reduce (fn [s [sg t]] (log/update-progress s sg t))
+                     {:total-steps 3 :completed 1 :run-start 0
+                      :running {"search" {:step "search" :scatter {:done 0 :n 3}}}
+                      :order ["search"]}
+                     [[(sig :fleur.log/task-state {:workdir "/w/a" :state :pending}) 1]
+                      [(sig :fleur.log/task-state {:workdir "/w/b" :state :pending}) 1]
+                      [(sig :fleur.log/task-state {:workdir "/w/c" :state :pending}) 1]
+                      [(sig :fleur.log/task-state {:workdir "/w/a" :state :running}) 2]
+                      [(sig :fleur.log/task-done {:workdir "/w/c"}) 3]])]
+      (is (= "[fleur] ⠋   search   tasks 0/3   2/3 steps   jobs: 1 pending · 1 running   0:04"
+             (log/render-live st 4000)))))
   (testing "nothing running renders nothing"
     (is (nil? (log/render-live {:total-steps 3 :completed 3 :running {} :order []} 10))))
   (testing "several running steps render a summary line plus one line each"

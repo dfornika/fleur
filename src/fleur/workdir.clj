@@ -12,6 +12,8 @@
      .command.err   the tool's stderr (unless redirected to a named file in out/)
      .command.log   the wrapper's own output (e.g. bash errors)
      .exitcode      the command's exit status, written by .command.run
+                    (with the SLURM executor, `.command.run` also carries the
+                    job's `#SBATCH` header; see `render-sbatch-header`)
      .task.edn      the task description (see `fleur.task`)
      .outputs.edn   the bound outputs of a successful task (see `fleur.cache`)
      out/           runtime.outdir, the tool's working directory
@@ -43,6 +45,7 @@
    :stderr      ".command.err"
    :log         ".command.log"
    :exitcode    ".exitcode"
+   :timedout    ".timedout"
    :task        ".task.edn"
    :outputs     ".outputs.edn"
    :outdir      "out"
@@ -141,9 +144,14 @@
    - writes the exit status to `.exitcode` (atomically, via a temp file) and
      exits with it.
 
+   With `:wrapper-time-limit` (seconds; set for non-local executors, see
+   `fleur.task/build`) the command runs under `timeout -k 10 <secs>`, so a
+   ToolTimeLimit is honoured to the second wherever the wrapper runs; a
+   time-out leaves exit 124 plus a `.timedout` marker.
+
    `container-argv` is the full container invocation (prefix + tool argv), as
    produced by `fleur.container/wrap-argv`, or nil for local execution."
-  [{:keys [dir label hash env stdin stdout stderr]} container-argv]
+  [{:keys [dir label hash env stdin stdout stderr wrapper-time-limit]} container-argv]
   (str "#!/bin/bash\n"
        "# fleur task wrapper: " label "\n"
        "# hash: " hash "\n"
@@ -153,6 +161,8 @@
        (when (and (nil? container-argv) (seq env))
          (apply str (for [[k v] (sort-by key env)]
                       (str "export " k "=" (shell-quote v) "\n"))))
+       (when wrapper-time-limit
+         (str "timeout -k 10 " (long wrapper-time-limit) " "))
        (if container-argv
          (quote-argv container-argv)
          (str "/bin/bash " (in-dir (:command-sh file-names))))
@@ -161,8 +171,72 @@
        " 2> " (if stderr (in-dir (str "out/" stderr)) (in-dir (:stderr file-names)))
        "\n"
        "code=$?\n"
+       (when wrapper-time-limit
+         (str "if [ \"$code\" -eq 124 ] && [ \"$SECONDS\" -ge " (long wrapper-time-limit) " ]; then : > \"$task_dir\"/.timedout; fi\n"))
        "printf '%s\\n' \"$code\" > \"$task_dir\"/.exitcode.tmp && mv -f \"$task_dir\"/.exitcode.tmp \"$task_dir\"/.exitcode\n"
        "exit $code\n"))
+
+;;; ---------------------------------------------------------------------------
+;;; Batch-scheduler headers (SLURM)
+;;; ---------------------------------------------------------------------------
+
+(defn slurm-time
+  "A SLURM `--time` value for `secs` seconds, rounded up to whole minutes:
+   `HH:MM:00`, or `D-HH:MM:00` from one day on."
+  [secs]
+  (let [mins (max 1 (long (Math/ceil (/ (double secs) 60.0))))
+        d (quot mins 1440)
+        h (quot (mod mins 1440) 60)
+        m (mod mins 60)]
+    (if (pos? d)
+      (format "%d-%02d:%02d:00" d h m)
+      (format "%02d:%02d:00" h m))))
+
+(defn slurm-job-name
+  "A job name: `parts` joined with `-`, characters other than letters, digits,
+   `_`, `.` and `-` replaced by `_`, at most 128 characters."
+  [& parts]
+  (let [s (str/replace (str/join "-" (remove str/blank? (map str parts))) #"[^A-Za-z0-9_.-]" "_")]
+    (subs s 0 (min 128 (count s)))))
+
+(defn render-sbatch-header
+  "The `#SBATCH` directives for `task` (see `fleur.task`): job name, work dir
+   (`--chdir`), wrapper output/error into `.command.log`, `--cpus-per-task`,
+   `--mem` (MiB) and `--time` from `:resources` (`:time-limit` seconds), GPUs
+   (`--gres=gpu:N`), and `partition`/`account`/`qos` plus extra
+   `clusterOptions` (all on one line, so `-C avx2`-style pairs work).
+   `opts`: `{:job-name :partition :account :qos :clusterOptions [..]}`."
+  [{:keys [dir resources wrapper-time-limit]} {:keys [job-name partition account qos clusterOptions]}]
+  (let [{:keys [cores ram time-limit gpus]} resources
+        line #(str "#SBATCH " % "\n")
+        ;; '%' is a filename pattern character in --output/--error
+        log (str/replace (path dir :log) "%" "%%")]
+    (str (when job-name (line (str "--job-name=" job-name)))
+         (line (str "--chdir=" dir))
+         (line (str "--output=" log))
+         (line (str "--error=" log))
+         (line (str "--cpus-per-task=" (max 1 (long (Math/ceil (double (or cores 1)))))))
+         (when ram (line (str "--mem=" (max 1 (long (Math/ceil (double ram)))) "M")))
+         (when (and time-limit (pos? time-limit))
+           ;; with the wrapper's own timeout guard, SLURM's limit is only the
+           ;; backstop: a little above it (SLURM enforces it to ~a minute)
+           (line (str "--time=" (slurm-time (if wrapper-time-limit
+                                               (+ time-limit (max 60 (* 0.1 time-limit)))
+                                               time-limit)))))
+         (when (and gpus (pos? gpus)) (line (str "--gres=gpu:" gpus)))
+         (when partition (line (str "--partition=" partition)))
+         (when account (line (str "--account=" account)))
+         (when qos (line (str "--qos=" qos)))
+         (when (seq clusterOptions) (line (str/join " " clusterOptions))))))
+
+(defn insert-header
+  "`script` with `header` lines inserted right after its `#!` line (batch
+   directives must precede the first command)."
+  [script header]
+  (let [i (str/index-of script "\n")]
+    (if (and i (str/starts-with? script "#!"))
+      (str (subs script 0 (inc i)) header (subs script (inc i)))
+      (str header script))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Writing / reading
@@ -187,6 +261,18 @@
     (make-executable! (path dir :command-run))
     (spit (path dir :task) (with-out-str (pp/pprint (into (sorted-map) task))))
     task))
+
+(defn add-header!
+  "Insert `header` (e.g. `render-sbatch-header`) into the task's
+   `.command.run`."
+  [dir header]
+  (let [f (path dir :command-run)]
+    (spit f (insert-header (slurp f) header))))
+
+(defn write-task-edn!
+  "(Re)write `.task.edn` for `task` (e.g. to record a scheduler job id)."
+  [task]
+  (spit (path (:dir task) :task) (with-out-str (pp/pprint (into (sorted-map) task)))))
 
 (defn read-exitcode
   "The exit code recorded in `<dir>/.exitcode`, or nil if absent/unreadable."

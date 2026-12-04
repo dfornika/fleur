@@ -1,0 +1,69 @@
+#!/bin/bash
+# Fake `sbatch --parsable SCRIPT` for fleur.executor.slurm tests.
+#
+# State lives in $FAKE_SLURM_DIR (required):
+#   jobs/<id>.state   current state (PENDING, RUNNING, COMPLETED, FAILED, ...)
+#   jobs/<id>.exit    final ExitCode as "code:signal"
+#   jobs/<id>.pgid    process group of the job (for scancel)
+#   jobs/<id>.script  copy of the submitted script (with its #SBATCH header)
+#   occupancy         jobs in the queue (incl. this one) at each submission
+# Knobs (files in $FAKE_SLURM_DIR):
+#   sbatch-fail-first N   the first N submissions fail ("Socket timed out")
+#   pending-secs S        how long a job stays PENDING (default 0.2)
+#   exitcode-lag S        hide .exitcode for S seconds after the job ends
+#                         (simulates shared-filesystem lag)
+# A job whose wrapper dies without writing .exitcode ends in the state named in
+# <task dir>/.fake-slurm-state (e.g. OUT_OF_MEMORY), else FAILED, ExitCode 0:9.
+set -u
+D="${FAKE_SLURM_DIR:?FAKE_SLURM_DIR not set}"
+mkdir -p "$D/jobs"
+script="${@: -1}"
+knob() { cat "$D/$1" 2>/dev/null || echo "$2"; }
+
+exec 9>"$D/lock"
+flock 9
+n=$(cat "$D/submissions" 2>/dev/null || echo 0)
+echo $((n+1)) > "$D/submissions"
+if (( n < $(knob sbatch-fail-first 0) )); then
+  echo "sbatch: error: Batch job submission failed: Socket timed out on send/recv operation" >&2
+  exit 1
+fi
+id=$(cat "$D/next" 2>/dev/null || echo 1000)
+echo $((id+1)) > "$D/next"
+active=0
+for f in "$D"/jobs/*.state; do
+  [[ -e "$f" ]] || continue
+  case "$(cat "$f")" in PENDING|RUNNING|COMPLETING) active=$((active+1));; esac
+done
+echo $((active+1)) >> "$D/occupancy"
+echo PENDING > "$D/jobs/$id.state"
+flock -u 9
+
+cp "$script" "$D/jobs/$id.script"
+chdir=$(sed -n 's/^#SBATCH --chdir=//p' "$script")
+out=$(sed -n 's/^#SBATCH --output=//p' "$script" | sed 's/%%/%/g')
+pending=$(knob pending-secs 0.2)
+lag=$(knob exitcode-lag 0)
+
+setsid bash -c '
+  D="$1"; id="$2"; script="$3"; chdir="$4"; out="$5"; pending="$6"; lag="$7"
+  st() { echo "$1" > "$D/jobs/$id.state.tmp" && mv "$D/jobs/$id.state.tmp" "$D/jobs/$id.state"; }
+  echo $$ > "$D/jobs/$id.pgid"
+  sleep "$pending"
+  [[ "$(cat "$D/jobs/$id.state")" == PENDING ]] || exit 0
+  st RUNNING
+  cd "$chdir" && bash "$script" > "$out" 2>&1
+  c=$?
+  [[ "$(cat "$D/jobs/$id.state")" == RUNNING ]] || exit 0   # cancelled meanwhile
+  if [[ -e "$chdir/.exitcode" ]]; then
+    if [[ "$lag" != 0 ]]; then mv "$chdir/.exitcode" "$chdir/.exitcode.lagging"; fi
+    echo "$c:0" > "$D/jobs/$id.exit"
+    if (( c == 0 )); then st COMPLETED; else st FAILED; fi
+    if [[ "$lag" != 0 ]]; then sleep "$lag"; mv "$chdir/.exitcode.lagging" "$chdir/.exitcode"; fi
+  else
+    echo "0:9" > "$D/jobs/$id.exit"
+    st "$(cat "$chdir/.fake-slurm-state" 2>/dev/null || echo FAILED)"
+  fi
+' fake-job "$D" "$id" "$script" "$chdir" "$out" "$pending" "$lag" </dev/null >/dev/null 2>&1 &
+
+echo "$id"
