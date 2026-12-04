@@ -33,6 +33,9 @@ if [[ "${BUILD:-1}" != "0" ]]; then
   (cd "$repo" && clojure -T:build uber >/dev/null)
 fi
 
+# Warm the AppCDS archive once (bin/cwl-runner) so parallel test runs share it.
+"$repo/bin/cwl-runner" --version >/dev/null 2>&1 || true
+
 if [[ ! -d "$suite_dir/.git" ]]; then
   git clone -q https://github.com/common-workflow-language/cwl-v1.2.git "$suite_dir"
 fi

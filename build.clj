@@ -23,8 +23,12 @@
   (clean nil)
   (b/copy-dir {:src-dirs ["src" "resources"]
                :target-dir class-dir})
+  ;; AOT-compile every namespace under src/, not just those reachable from
+  ;; `main` by `require`: namespaces loaded lazily via `requiring-resolve`
+  ;; (fleur.task, fleur.workflow, ...) would otherwise be compiled from source
+  ;; at runtime, adding ~2s to every CLI invocation.
   (b/compile-clj {:basis @basis
-                  :ns-compile [main]
+                  :src-dirs ["src"]
                   :class-dir class-dir})
   (b/uber {:class-dir class-dir
            :uber-file uber-file
