@@ -69,3 +69,37 @@
       (try
         (is (= "$(inputs.i.format)" (get-in (pre/preprocess-file (.getPath f)) [:outputs :o :format])))
         (finally (.delete f))))))
+
+(deftest cwljava-nested-subworkflow-scoping-test
+  (testing "inline sub-workflows whose step ids repeat the enclosing step's id
+            resolve sources in their own scope (no spurious cycle)"
+    (let [f (temp-cwl (str "cwlVersion: v1.2\nclass: Workflow\n"
+                           "requirements: {SubworkflowFeatureRequirement: {}, InlineJavascriptRequirement: {}}\n"
+                           "inputs: {x: int}\n"
+                           "outputs: {out: {type: int, outputSource: step1/out}}\n"
+                           "steps:\n"
+                           "  step1:\n"
+                           "    in: {x: x}\n"
+                           "    out: [out]\n"
+                           "    run:\n"
+                           "      class: Workflow\n"
+                           "      inputs: {x: int}\n"
+                           "      outputs: {out: {type: int, outputSource: step2/out}}\n"
+                           "      steps:\n"
+                           "        step1:\n"
+                           "          in: {x: x}\n"
+                           "          out: [out]\n"
+                           "          run: {class: ExpressionTool, inputs: {x: int}, outputs: {out: int},\n"
+                           "                expression: '$({\"out\": inputs.x * 2})'}\n"
+                           "        step2:\n"
+                           "          in: {x: step1/out}\n"
+                           "          out: [out]\n"
+                           "          run: {class: ExpressionTool, inputs: {x: int}, outputs: {out: int},\n"
+                           "                expression: '$({\"out\": inputs.x + 1})'}\n"))]
+      (try
+        (let [doc (pre/preprocess-file (.getPath f))
+              inner (get-in doc [:steps 0 :run])]
+          (is (= "x" (get-in inner [:steps 0 :in 0 :source])))
+          (is (= "step1/out" (get-in inner [:steps 1 :in 0 :source])))
+          (is (= 11 (get-in (process/run doc {:x 5}) [:boundOutputs :out]))))
+        (finally (.delete f))))))
