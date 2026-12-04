@@ -154,6 +154,13 @@ dockerd >/tmp/dockerd.log 2>&1 &   # if no daemon is running
 docker pull busybox:latest
 ```
 
+### CWL conformance suite
+`scripts/conformance.sh` runs the official CWL v1.2 conformance tests (via
+`cwltest`, `pip install cwltest`) against the uberjar and prints a per-tag pass
+table, the most common failure messages, and a diff (newly passing /
+regressions) against the committed baseline `conformance/passing.txt`. See
+`docs/ROADMAP.md` for the plan, scoreboard and working rules.
+
 ### Benchmark corpus
 `benchmark/` holds a growing set of semi-realistic CWL tools/workflows used as a
 development benchmark, driven by `fleur.benchmark-test` from
