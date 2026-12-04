@@ -99,12 +99,22 @@ on these seams.
   concurrent, fail fast via the run's in-flight set; progress shows one live
   line per running step.
 
-### 1c. Caching and `--resume` (WP-RESUME, after 1a/1b)
+### 1c. Caching and `--resume` (WP-RESUME, after 1a/1b) ✅
 - Task hash = hash of (canonical tool doc, input values with file identity
   (path + size + mtime by default; `--cache=deep` hashes contents), container
   image, relevant env/requirements).
 - On `--resume`, a task whose work dir holds a success `.exitcode` and recorded
   outputs (`.outputs.json`) is reused, not rerun. Log cache hits distinctly.
+- Done: `fleur.cache` + `fleur.history`. The cache key (`fleur.task/resolved-key`)
+  covers the tool doc, input identities, image, resolved argv/env/stdio,
+  container spec, staged IWD content, success codes, cache mode and format
+  version. Successful tasks record `.outputs.edn` (EDN, with output-file
+  size/mtime) and are indexed per run under
+  `<workdir>/.fleur/runs/<run-id>/cache/` (index lookup, not session replay:
+  robust to scatter reordering); a hit needs a success `.exitcode` and intact
+  outputs. Runs are recorded in `runs/<run-id>/run.edn` with generated names.
+  CLI `--resume [RUN]`, `--cache {standard,deep}`; library `:resume`/`:cache`.
+  Hits log `↺ step (cached)`; the run summary counts executed vs cached.
 
 ## Phase 2: Conformance push (parallel WPs by area)
 Driven by `target/conformance/errors.txt` and the per-tag table. Rough groups:
