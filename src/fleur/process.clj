@@ -8,6 +8,32 @@
             [fleur.preprocess :as pre]
             [fleur.staging :as stg]))
 
+(defn req->class-map
+  "Normalize a requirements/hints collection (list-of-maps or map-by-class) into
+   {class-keyword spec}."
+  [reqs]
+  (cond
+    (map? reqs)        (into {} (map (fn [[k v]] [(keyword (name k)) (or v {})]) reqs))
+    (sequential? reqs) (into {} (map (fn [m] [(keyword (name (:class m))) (dissoc m :class)]) reqs))
+    :else              {}))
+
+(def ^:private job-requirements-key
+  "The input-object key carrying requirements (CWL v1.2 `cwl:requirements`)."
+  (keyword "cwl:requirements"))
+
+(defn apply-job-requirements
+  "Split CWL `cwl:requirements` out of an input object: returns `[tool inputs]`
+   with those requirements merged into the process's `:requirements`, taking
+   precedence over the document's own (and over hints of the same class)."
+  [tool provided-inputs]
+  (if-let [jreqs (not-empty (req->class-map (get provided-inputs job-requirements-key)))]
+    [(-> tool
+         (assoc :requirements (merge (req->class-map (:requirements tool)) jreqs))
+         (cond-> (:hints tool)
+           (update :hints #(not-empty (apply dissoc (req->class-map %) (keys jreqs))))))
+     (dissoc provided-inputs job-requirements-key)]
+    [tool (dissoc provided-inputs job-requirements-key)]))
+
 (defn run
   "Run an already-parsed CWL process `tool` against `provided-inputs`,
    dispatching on its `:class`. `opts` are passed through to the process-specific
@@ -23,14 +49,15 @@
    (engine/with-run
      opts
      (fn [opts]
-       (case (some-> (:class tool) name)
-         "CommandLineTool" (clt/run tool provided-inputs opts)
-         "ExpressionTool"  (et/run tool provided-inputs opts)
-         ;; Resolved at call time to avoid a compile-time cycle
-         ;; (fleur.workflow requires fleur.process to run its steps).
-         "Workflow"        ((requiring-resolve 'fleur.workflow/run) tool provided-inputs opts)
-         (throw (ex-info (str "Unsupported process class: " (pr-str (:class tool)))
-                         {:class (:class tool)})))))))
+       (let [[tool provided-inputs] (apply-job-requirements tool provided-inputs)]
+         (case (some-> (:class tool) name)
+           "CommandLineTool" (clt/run tool provided-inputs opts)
+           "ExpressionTool"  (et/run tool provided-inputs opts)
+           ;; Resolved at call time to avoid a compile-time cycle
+           ;; (fleur.workflow requires fleur.process to run its steps).
+           "Workflow"        ((requiring-resolve 'fleur.workflow/run) tool provided-inputs opts)
+           (throw (ex-info (str "Unsupported process class: " (pr-str (:class tool)))
+                           {:class (:class tool)}))))))))
 
 (defn run-file
   "Preprocess a CWL file (via `fleur.preprocess/preprocess-file`, cwljava by

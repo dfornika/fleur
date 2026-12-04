@@ -302,7 +302,12 @@
   [opts f]
   (if (run-context opts)
     (f opts)
-    (let [mode (cache-mode opts)
+    (let [;; Load the lazily-resolved process namespaces before anything runs
+          ;; concurrently: `requiring-resolve` from several threads at once can
+          ;; return a var that another thread is still loading (interned but
+          ;; unbound) -> "Attempting to call unbound fn".
+          _ (require 'fleur.task 'fleur.workflow)
+          mode (cache-mode opts)
           owned? (nil? (:executor opts))
           workdir (resolve-workdir opts)
           session-id (str (or (:session-id opts) (UUID/randomUUID)))
