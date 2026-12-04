@@ -405,7 +405,8 @@
    scattered input must be an array (CWL implicitly wraps a scattered parameter's
    type in an array); a missing or non-array value is a fatal error. If any
    scattered input is an *empty* array, all outputs are empty arrays and no jobs
-   run (CWL scatter rule). Each scatter job then has `valueFrom` applied (so a
+   run (CWL scatter rule); `nested_crossproduct` keeps the outer nesting
+   (`[[] []]` when the second input is empty). Each scatter job then has `valueFrom` applied (so a
    scattered input's `valueFrom` sees `self` = its element) and its `when` guard
    evaluated; skipped jobs contribute null to the output arrays. Job `i` runs
    with task path `<step path>/i`, so identical jobs get distinct work dirs."
@@ -418,7 +419,10 @@
         (throw (ex-info (str "scattered input " p " must be an array, got "
                              (if (nil? v) "nil (missing)" (pr-str v)))
                         {:input p :value v :scatter scatter}))))
-    (if (some empty? arrays)
+    ;; nested_crossproduct keeps its nesting even when an inner array is
+    ;; empty (e.g. [[] []]), so it is built normally below.
+    (if (and (some empty? arrays)
+             (not (and (= method :nested_crossproduct) (> (count scatter) 1))))
       (do (log/scatter-start! {:step step :path key :n 0 :method method})
           (log/scatter-done! {:step step :path key :n 0 :run-msecs 0})
           [(into {} (map (fn [o] [o []]) out-ids)) 0])

@@ -443,6 +443,22 @@
     (let [w (assoc-in inline-math-workflow [:steps :double :in :n] {:source ["x"]})]
       (is (= 11 (get-in (wf/run w {:x 5}) [:boundOutputs :result]))))))
 
+(deftest scatter-nested-crossproduct-empty-test
+  (testing "nested_crossproduct keeps the outer nesting when the second input is empty"
+    (let [w {:class "Workflow"
+             :requirements [{:class "InlineJavascriptRequirement"}]
+             :inputs {:as {:type {:type "array" :items "int"}}
+                      :bs {:type {:type "array" :items "int"}}}
+             :outputs {:out {:type "Any" :outputSource "add/out"}}
+             :steps {:add {:in {:a {:source "as"} :b {:source "bs"}} :out [:out]
+                           :scatter [:a :b] :scatterMethod "nested_crossproduct"
+                           :run {:class "ExpressionTool"
+                                 :inputs {:a {:type "int"} :b {:type "int"}}
+                                 :outputs {:out {:type "int"}}
+                                 :expression "${ return {out: inputs.a + inputs.b}; }"}}}}]
+      (is (= [[] []] (get-in (wf/run w {:as [1 2] :bs []}) [:boundOutputs :out])))
+      (is (= [] (get-in (wf/run w {:as [] :bs [1]}) [:boundOutputs :out]))))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; loadContents on workflow inputs and step inputs
 ;;; ---------------------------------------------------------------------------
