@@ -90,6 +90,20 @@
           (is (< (- (System/currentTimeMillis) t0) 10000) "cancellation is prompt"))
         (finally (ex/shutdown! exr))))))
 
+(deftest cancel-runs-kill-argv-test
+  (testing "stopping a task runs its :kill-argv (e.g. docker rm -f) before killing the wrapper"
+    (let [exr (local/make-executor {:max-cores 1 :max-ram 1024})]
+      (try
+        (let [marker (java.io.File/createTempFile "fleur-kill" ".marker")
+              _ (.delete marker)
+              task (assoc (sleeper 30) :kill-argv ["touch" (.getPath marker)])
+              fut (ex/submit! exr task)]
+          (Thread/sleep 300)
+          (ex/cancel! exr (:id task))
+          (is (thrown? CancellationException (ex/await-result fut)))
+          (is (.exists marker)))
+        (finally (ex/shutdown! exr))))))
+
 (deftest cancel-queued-test
   (testing "a queued task can be cancelled without disturbing the running one"
     (let [exr (local/make-executor {:max-cores 1 :max-ram 1024})]

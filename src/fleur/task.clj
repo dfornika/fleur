@@ -22,6 +22,7 @@
       :stdin      \"/host/path\"|nil       ; stdin redirection (host path)
       :stdout     \"name\"|nil  :stderr \"name\"|nil   ; files in out/
       :container  nil|{…}                 ; container spec, see fleur.container
+      :kill-argv  nil|[\"docker\" \"rm\" \"-f\" …] ; force-stops the container on cancel
       :resources  {:cores 1 :ram 256 :outdir-min nil :tmpdir-min nil :time-limit nil}
       :success-codes [0]
       :runtime    {:outdir … :tmpdir … :cores … :ram …}   ; host runtime object
@@ -179,7 +180,8 @@
             env (or (clt/env-vars tool c-ctx js?) {})
             spec (assoc spec
                         :network? (container/network-enabled? tool c-ctx js?)
-                        :env env)
+                        :env env
+                        :name (str "fleur-" hash))
             _ (container/prepare! spec)
             argv (vec (:commandLine built))
             task (assoc base
@@ -190,6 +192,7 @@
                         :stdout (ev (:stdout tool) c-ctx)
                         :stderr (ev (:stderr tool) c-ctx)
                         :container spec
+                        :kill-argv (container/kill-argv spec)
                         :resources (resources tool c-ctx js?)
                         :inputs (input-values tool)
                         :staged (vec (sort (.list (io/file host-out)))))

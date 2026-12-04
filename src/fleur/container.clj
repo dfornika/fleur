@@ -14,14 +14,16 @@
       :path-map {host-path container-path}
       :user     \"1000:1000\"          ; run as (nil = image default)
       :network? false                ; CWL NetworkAccess
-      :env      {\"VAR\" \"value\"}}    ; EnvVarRequirement
+      :env      {\"VAR\" \"value\"}     ; EnvVarRequirement
+      :name     \"fleur-<hash>\"}       ; container name (set by fleur.task)
 
-   Engines implement two multimethods, dispatching on `:engine`:
+   Engines implement these multimethods, dispatching on `:engine`:
    - `prepare!`  make the image available (e.g. `docker pull`), JVM-side, before
                  the task is submitted;
    - `wrap-argv` the full invocation for `.command.run`: the engine's prefix
                  (mounts, user, network, env, workdir, image) followed by the
-                 tool's argv.
+                 tool's argv;
+   - `kill-argv` a command that force-stops the container on cancellation.
    Mounts stay data until `wrap-argv` renders them, so an Apptainer engine can
    render the same spec as `--bind` flags."
   (:require [fleur.docker :as docker]
@@ -75,6 +77,12 @@
      :network? false
      :env {}}))
 
+(defmulti kill-argv
+  "An argv that forcibly stops the spec's container (by its `:name`), run by
+   an executor when a task is cancelled or times out — killing the container
+   client alone may leave the container running. nil if not needed."
+  :engine)
+
 (defmulti prepare!
   "Make the spec's image available locally (JVM-side, before submission).
    Returns the spec."
@@ -98,7 +106,13 @@
   (docker/docker-run-argv (:image spec) (:mounts spec) (:workdir spec) argv
                           {:user (:user spec)
                            :network (when-not (:network? spec) "none")
-                           :env (:env spec)}))
+                           :env (:env spec)
+                           :name (:name spec)}))
+
+(defmethod kill-argv :docker [spec]
+  (when (:name spec) ["docker" "rm" "-f" (:name spec)]))
+
+(defmethod kill-argv :default [_] nil)
 
 (defmethod prepare! :default [spec]
   (throw (ex-info (str "unsupported container engine: " (pr-str (:engine spec))) {:spec spec})))

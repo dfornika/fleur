@@ -9,7 +9,9 @@
    machine's cores and physical RAM) and gives it back when it finishes. A
    request larger than the whole budget is clamped to the budget (with a
    warning) so it runs alone instead of waiting forever. A `:time-limit`
-   (seconds, from ToolTimeLimit) kills the task when exceeded."
+   (seconds, from ToolTimeLimit) kills the task when exceeded. Stopping a task
+   (cancel or time-out) first runs its `:kill-argv` (e.g. `docker rm -f`), then
+   terminates the wrapper's process tree."
   (:require [clojure.java.io :as io]
             [fleur.executor :as ex]
             [fleur.log :as log]
@@ -45,6 +47,25 @@
         (doseq [^java.lang.ProcessHandle k kids] (.destroyForcibly k))
         (.destroyForcibly p)))))
 
+(defn- run-kill-argv!
+  "Run the task's `:kill-argv` (e.g. `docker rm -f <name>`), best effort: a
+   killed container client may otherwise leave its container running."
+  [task]
+  (when-let [argv (seq (:kill-argv task))]
+    (try
+      (let [p (-> (ProcessBuilder. ^java.util.List (vec argv))
+                  (.redirectOutput java.lang.ProcessBuilder$Redirect/DISCARD)
+                  (.redirectError java.lang.ProcessBuilder$Redirect/DISCARD)
+                  .start)]
+        (when-not (.waitFor p 30 TimeUnit/SECONDS) (.destroyForcibly p)))
+      (catch Exception _ nil))))
+
+(defn- stop-task!
+  "Stop a running task: its container (if any), then the wrapper process tree."
+  [task p]
+  (run-kill-argv! task)
+  (kill-process! p))
+
 (defn- run-wrapper!
   "Start `.command.run` for `task`, registering the Process via `on-start`, wait
    for it (honouring `:time-limit`), and return the result map."
@@ -62,7 +83,7 @@
         finished? (if (and limit (pos? limit))
                     (.waitFor p (long limit) TimeUnit/SECONDS)
                     (do (.waitFor p) true))
-        _ (when-not finished? (kill-process! p))
+        _ (when-not finished? (stop-task! task p))
         end (System/currentTimeMillis)
         exit (if finished?
                (or (wd/read-exitcode dir) (.exitValue p))
@@ -97,7 +118,7 @@
           req (clamp-request task total-cores total-ram)]
       (when (:shutdown? @state)
         (throw (ex-info "executor is shut down" {:task-id id})))
-      (swap! state assoc-in [:tasks id] {:future fut :cancelled? false})
+      (swap! state assoc-in [:tasks id] {:future fut :task task :cancelled? false})
       (.submit threads
                ^Runnable
                (fn []
@@ -123,7 +144,7 @@
                                    (fn [p]
                                      (swap! state assoc-in [:tasks id :process] p)
                                      ;; cancelled between admission and start
-                                     (when (cancelled?) (kill-process! p))))]
+                                     (when (cancelled?) (stop-task! task p))))]
                        (if (cancelled?)
                          (.completeExceptionally fut (CancellationException. (str "task " id " cancelled")))
                          (.complete fut result)))
@@ -147,7 +168,7 @@
         (.completeExceptionally ^CompletableFuture (:future entry)
                                 (CancellationException. (str "task " task-id " cancelled")))
         (when-let [p (get-in @state [:tasks task-id :process])]
-          (kill-process! p))
+          (stop-task! (:task entry) p))
         (.lock lock)
         (try (.signalAll freed) (finally (.unlock lock))))
       nil))
