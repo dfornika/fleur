@@ -22,7 +22,7 @@ Keep it current: tick items off and update the scoreboard as work lands.
   **regressions**). Useful variants:
   - `BUILD=0 scripts/conformance.sh -n 1-30`: a subset, without a rebuild.
   - `scripts/conformance.sh --tags shell_command`: one tag.
-  - Run a single test by hand: `cd target/cwl-v1.2 && ../../bin/cwl-runner
+  - Run a single test by hand: `cd .conformance/cwl-v1.2 && ../../bin/cwl-runner
     --outdir /tmp/o tests/<tool>.cwl tests/<job>.json`.
   
   A work package must not regress passing tests. When it's done, promote the

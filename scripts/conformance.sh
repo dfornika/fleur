@@ -22,14 +22,13 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 suite_rev="${CWL_SUITE_REV:-8310c7c8805d6009695afa8456e1a79ed1ae4415}"
-suite_dir="${CWL_SUITE_DIR:-$repo/target/cwl-v1.2}"
+suite_dir="${CWL_SUITE_DIR:-$repo/.conformance/cwl-v1.2}"   # outside target/: the build cleans target/
 out="$repo/target/conformance"
 jobs="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 timeout="${TIMEOUT:-120}"
 
 command -v cwltest >/dev/null || { echo "cwltest not found: pip install cwltest" >&2; exit 1; }
 
-# Build first: the build cleans target/, where the suite is cached.
 if [[ "${BUILD:-1}" != "0" ]]; then
   (cd "$repo" && clojure -T:build uber >/dev/null)
 fi
@@ -44,6 +43,8 @@ fi
 
 
 rm -rf "$out" && mkdir -p "$out"
+# Task work dirs go under the results dir, not into the suite checkout.
+export FLEUR_WORKDIR="$out/work"
 cd "$suite_dir"
 set +e
 cwltest --test conformance_tests.yaml \
