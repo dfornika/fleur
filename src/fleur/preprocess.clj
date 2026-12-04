@@ -182,6 +182,20 @@
   [id]
   (-> (after-hash id) (str/split #"/") last))
 
+(defn- unresolve-expression
+  "cwljava resolves URI-typed fields (e.g. `format`) against the document base
+   even when the value is an expression, yielding `file:...#out/$(...)`. Strip
+   such a prefix so the expression can be evaluated; other values (and lists of
+   values) pass through."
+  [v]
+  (cond
+    (string? v)     (let [i (str/index-of v "$(")
+                          j (str/index-of v "${")
+                          k (some->> [i j] (remove nil?) seq (apply min))]
+                      (if (and k (pos? k)) (subs v k) v))
+    (sequential? v) (mapv unresolve-expression v)
+    :else           v))
+
 (defn- shorten-ids
   "Rewrite cwljava's resolved identifier URIs to Fleur's short conventions:
    `:id` -> leaf name; `:source`/`:outputSource` -> `stepid/outputid` (or a
@@ -199,6 +213,9 @@
                          (assoc m k
                                 (case k
                                   :id                     (leaf v)
+                                  ;; cwljava resolves `format` as a URI even when
+                                  ;; it is an expression: keep just the expression
+                                  :format                 (unresolve-expression v)
                                   (:source :outputSource) (ref-> v)
                                   :out                    (if (sequential? v) (mapv leaf v) v)
                                   (shorten-ids v))))
@@ -221,25 +238,105 @@
     (keyword? x)    (name x)
     :else           x))
 
-(defn- cwljava-load
-  "Invoke cwljava's RootLoader/loadDocument (reflectively) on `arg` of type
-   `arg-class`, then adapt the result into a Fleur-style keyword-map: convert the
+(defn- unwrap-invocation
+  "Call `f`, rethrowing the cause of a reflective InvocationTargetException (so
+   cwljava validation errors surface with their message, not `nil`)."
+  [f]
+  (try (f)
+       (catch java.lang.reflect.InvocationTargetException e
+         (let [c (or (.getCause e) e)]
+           (throw (ex-info (str "Failed to load CWL document: " (or (.getMessage c) (str c)))
+                           {:backend :cwljava} c))))))
+
+(defn- select-process
+  "From a loaded document, select the process to run: a `$graph` (a vector of
+   processes) yields the one whose id is `fragment` (default `main`), or its
+   only entry."
+  [doc fragment]
+  (if (sequential? doc)
+    (let [want (or fragment "main")]
+      (or (some #(when (= want (:id %)) %) doc)
+          (when (= 1 (count doc)) (first doc))
+          (throw (ex-info (str "No process named '" want "' in $graph document")
+                          {:ids (mapv :id doc)}))))
+    doc))
+
+(defn- adapt
+  "Adapt a cwljava object graph into a Fleur-style keyword-map: convert the
    object graph, shorten resolved ids, and normalize inputs/outputs to map form
    (types are already resolved, so `expand-types` is just list->map here)."
+  [loaded fragment]
+  (-> loaded
+      java->clj
+      shorten-ids
+      (select-process fragment)
+      expand-types))
+
+(defn- root-loader []
+  (try (Class/forName "org.commonwl.cwlsdk.cwl1_2.utils.RootLoader")
+       (catch ClassNotFoundException _
+         (throw (ex-info "cwljava is not on the classpath" {:backend :cwljava})))))
+
+(defn- cwljava-load
+  "Invoke cwljava's RootLoader/loadDocument (reflectively) on `arg` of type
+   `arg-class` and adapt the result (see `adapt`)."
   [arg-class arg]
-  (let [rl (try (Class/forName "org.commonwl.cwlsdk.cwl1_2.utils.RootLoader")
-                (catch ClassNotFoundException _
-                  (throw (ex-info "cwljava is not on the classpath" {:backend :cwljava}))))
-        m (.getMethod rl "loadDocument" (into-array Class [arg-class]))]
-    (-> (.invoke m nil (object-array [arg]))
-        java->clj
-        shorten-ids
-        expand-types)))
+  (let [m (.getMethod (root-loader) "loadDocument" (into-array Class [arg-class]))]
+    (adapt (unwrap-invocation #(.invoke m nil (object-array [arg]))) nil)))
+
+(defn- fix-big-integers!
+  "cwljava rejects YAML integers too large for a long (parsed as BigInteger)
+   where a number is expected; convert them, in place, to Long or Double."
+  [x]
+  (cond
+    (instance? java.util.Map x)
+    (do (doseq [^java.util.Map$Entry e (vec (.entrySet ^java.util.Map x))]
+          (let [v (.getValue e)]
+            (if (instance? java.math.BigInteger v)
+              (.put ^java.util.Map x (.getKey e) (fix-big-integers! v))
+              (fix-big-integers! v))))
+        x)
+    (instance? java.util.List x)
+    (do (dotimes [i (.size ^java.util.List x)]
+          (let [v (.get ^java.util.List x i)]
+            (if (instance? java.math.BigInteger v)
+              (.set ^java.util.List x i (fix-big-integers! v))
+              (fix-big-integers! v))))
+        x)
+    (instance? java.math.BigInteger x)
+    (if (< (.bitLength ^java.math.BigInteger x) 64) (.longValue ^java.math.BigInteger x) (.doubleValue ^java.math.BigInteger x))
+    :else x))
 
 (defn cwljava-load-file
-  "Load and preprocess a CWL file with cwljava, returning a Fleur-style map."
+  "Load and preprocess a CWL file with cwljava, returning a Fleur-style map.
+   This mirrors cwljava's own file loading (YAML via its YamlUtils, then
+   loadDocument(Map, uri, options)) so that oversized integers can be fixed
+   first. A `#fragment` on `f` selects a process from a `$graph` document."
   [f]
-  (cwljava-load java.io.File (io/file f)))
+  (let [[path fragment] (str/split (str f) #"#" 2)
+        file (io/file path)
+        uri (str (.toUri (.toPath (.getAbsoluteFile file))))
+        cls #(Class/forName (str "org.commonwl.cwlsdk.cwl1_2.utils." %))
+        _ (root-loader)
+        doc (unwrap-invocation
+             #(clojure.lang.Reflector/invokeStaticMethod
+               (cls "YamlUtils") "mapFromString" (object-array [(slurp file)])))
+        _ (fix-big-integers! doc)
+        opts (-> (clojure.lang.Reflector/invokeConstructor (cls "LoadingOptionsBuilder") (object-array []))
+                 (clojure.lang.Reflector/invokeInstanceMethod "setFileUri" (object-array [uri]))
+                 (clojure.lang.Reflector/invokeInstanceMethod "build" (object-array [])))
+        _ (.put ^java.util.Map (let [fld (.getDeclaredField (class opts) "idx")]
+                                    (.setAccessible fld true)
+                                    (.get fld opts)) uri doc)
+        loaded (unwrap-invocation
+                #(clojure.lang.Reflector/invokeStaticMethod
+                  (root-loader) "loadDocument" (object-array [doc uri opts])))
+        namespaces (when (instance? java.util.Map doc)
+                     (let [ns (.get ^java.util.Map doc "$namespaces")]
+                       (when (instance? java.util.Map ns)
+                         (into {} (map (fn [[k v]] [(str k) (str v)]) ns)))))]
+    (cond-> (adapt loaded fragment)
+      (seq namespaces) (assoc :fleur/namespaces namespaces))))
 
 (defn cwljava-load-map
   "Preprocess an already-parsed CWL document map with cwljava."
