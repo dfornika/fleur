@@ -57,7 +57,7 @@
 
 (def default-commands
   {:sbatch ["sbatch"] :squeue ["squeue"] :sacct ["sacct"]
-   :scancel ["scancel"] :scontrol ["scontrol"]})
+   :scancel ["scancel"] :scontrol ["scontrol"] :sinfo ["sinfo"]})
 
 (defn run-command
   "Run `argv` (a vector of strings), returning `{:exit :out :err}`. Killed
@@ -184,6 +184,48 @@
 
 (defn- sleep-ms [ms] (when (pos? ms) (Thread/sleep (long ms))))
 
+(defn permanent-sbatch-error?
+  "Whether sbatch's output reports a problem that retrying cannot fix (an
+   invalid partition/account/qos, an unsatisfiable request), as opposed to a
+   transient one (slurmctld busy or unreachable, a submit limit reached)."
+  [s]
+  (boolean
+   (re-find #"(?i)invalid (partition|account|qos|feature|generic resource|gres|time limit|node name|wckey|job array)|requested node configuration is not available|more processors requested than permitted|memory specification can not be satisfied|invalid account or account/partition combination"
+            (str s))))
+
+(defn- describe-opts
+  "A short description of a job's SLURM placement options, for error messages."
+  [{:keys [partition account qos clusterOptions]}]
+  (let [parts (cond-> []
+                partition (conj (str "partition=" partition))
+                account (conj (str "account=" account))
+                qos (conj (str "qos=" qos))
+                (seq clusterOptions) (conj (str "clusterOptions=" (str/join " " clusterOptions))))]
+    (if (seq parts) (str/join ", " parts) "no partition/account/qos set")))
+
+(defn cluster-partitions
+  "The partition names `sinfo` reports, or nil when sinfo is unavailable."
+  [cfg]
+  (let [r (run-command (cmd cfg :sinfo "-h" "-o" "%R") (or (:command-timeout cfg) 30))]
+    (when (zero? (:exit r))
+      (let [ps (into #{} (comp (map str/trim) (remove str/blank?)) (str/split-lines (:out r)))]
+        (when (seq ps) ps)))))
+
+(defn preflight!
+  "Check before anything is submitted that every partition the config names
+   exists on the cluster. `partitions` is a seq of `[partition source]`, where
+   source says where in the config it came from (e.g. `steps.\"sort*\"`).
+   Throws an ex-info naming each unknown partition and its source; does
+   nothing when sinfo is unavailable."
+  [cfg partitions]
+  (when-let [known (and (seq partitions) (cluster-partitions cfg))]
+    (let [bad (remove (comp known first) partitions)]
+      (when (seq bad)
+        (throw (ex-info (str (str/join "; " (for [[p src] bad]
+                                             (str "partition \"" p "\" (from " src ") does not exist on this cluster")))
+                             " (available: " (str/join ", " (sort known)) ")")
+                        {:fleur/error :config :unknown-partitions (mapv first bad)}))))))
+
 (defn- job-opts
   "SLURM options for a task: the executor config, with the task's
    `:executor-opts` (step settings) on top (clusterOptions are appended)."
@@ -269,9 +311,14 @@
                                        (and (zero? (:exit r)) (re-matches #"\d+(_\d+)?" (str job-id)))
                                        {:job-id job-id}
 
-                                       (or (>= attempt (:submit-retries cfg)) (not (live?)))
+                                       (or (>= attempt (:submit-retries cfg)) (not (live?))
+                                           (permanent-sbatch-error? (str (:err r) "\n" (:out r))))
                                        {:error (str "sbatch failed (exit " (:exit r) "): "
-                                                    (one-line (str (:err r) "\n" (:out r))))}
+                                                    (one-line (str (:err r) "\n" (:out r)))
+                                                    " [" (describe-opts (job-opts cfg task)) "]"
+                                                    (when (permanent-sbatch-error? (str (:err r) "\n" (:out r)))
+                                                      (str "; check the `slurm:` and `steps:` settings in your"
+                                                           " config (see `cwl-runner --show-config`)")))}
 
                                        :else
                                        (do (log/executor-warning!
@@ -331,7 +378,10 @@
                (fn [acc [id {:keys [job-id task status] :as j}]]
                  (let [st (get squeue job-id)
                        dir (:dir task)
-                       code (wd/read-exitcode dir)
+                       ;; only look for .exitcode once the job has left the queue:
+                       ;; probing a not-yet-existing file on NFS can cache a
+                       ;; negative lookup on this host and delay seeing it later
+                       code* (delay (wd/read-exitcode dir))
                        known-final (or (when (and st (not (active-states st))) st) (:final-state j))]
                    (cond
                      ;; still in the queue
@@ -346,13 +396,13 @@
                      ;; squeue unavailable: decide only on .exitcode, and only once
                      ;; polling has failed repeatedly (otherwise just wait)
                      (nil? squeue)
-                     (do (when (and code squeue-down?)
-                           (finish! this id {:exit code :state known-final}))
+                     (do (when (and squeue-down? @code*)
+                           (finish! this id {:exit @code* :state known-final}))
                          acc)
 
                      ;; left the queue with an exit code: done
-                     code
-                     (do (finish! this id {:exit code :state known-final}) acc)
+                     @code*
+                     (do (finish! this id {:exit @code* :state known-final}) acc)
 
                      ;; killed by SLURM (no .exitcode will come)
                      (and known-final (not= "COMPLETED" known-final) (not= "FAILED" known-final))

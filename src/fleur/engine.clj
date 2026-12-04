@@ -314,8 +314,17 @@
               (assoc :max-cores (or (:max-cores opts) (get-in cfg [:local :maxCores])))
               (or (:max-ram opts) (get-in cfg [:local :maxRam]))
               (assoc :max-ram (or (:max-ram opts) (get-in cfg [:local :maxRam])))))
-    :slurm ((requiring-resolve 'fleur.executor.slurm/make-executor)
-            (assoc (:slurm cfg) :run-name run-name))
+    :slurm (do
+             ;; fail before anything runs if the config names a partition the
+             ;; cluster doesn't have (sbatch would reject every such job)
+             ((requiring-resolve 'fleur.executor.slurm/preflight!)
+              (:slurm cfg)
+              (concat (when-let [p (get-in cfg [:slurm :partition])] [[p "slurm.partition"]])
+                      (for [[glob settings] (:steps cfg)
+                            :let [p (:partition settings)] :when p]
+                        [p (str "steps.\"" glob "\"")])))
+             ((requiring-resolve 'fleur.executor.slurm/make-executor)
+              (assoc (:slurm cfg) :run-name run-name)))
     (throw (ex-info (str "unknown executor " (pr-str kind) " (expected local or slurm)")
                     {:executor kind}))))
 

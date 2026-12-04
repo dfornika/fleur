@@ -193,3 +193,18 @@
         (is (= "ram=1024" (str/trim (slurp (get-in r [:boundOutputs :o :path])))))
         (is (= {:cores 3 :ram 1024 :time-limit 3600}
                (select-keys (get-in r [:task :resources]) [:cores :ram :time-limit])))))))
+
+(deftest user-config-file-test
+  (when-not (or (System/getenv "FLEUR_HOME") (System/getenv "XDG_CONFIG_HOME"))
+    (let [home (.toFile (java.nio.file.Files/createTempDirectory "fleur-home" (make-array java.nio.file.attribute.FileAttribute 0)))
+          old (System/getProperty "user.home")]
+      (try
+        (System/setProperty "user.home" (.getPath home))
+        (testing "defaults to ~/.fleur/config.yml"
+          (is (= (str home "/.fleur/config.yml") (config/user-config-file))))
+        (testing "prefers ~/.config/fleur/config.yml when it exists"
+          (let [xdg (clojure.java.io/file home ".config/fleur/config.yml")]
+            (.mkdirs (.getParentFile xdg))
+            (spit xdg "executor: local\n")
+            (is (= (.getPath xdg) (config/user-config-file)))))
+        (finally (System/setProperty "user.home" old))))))

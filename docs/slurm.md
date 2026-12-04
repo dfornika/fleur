@@ -23,7 +23,8 @@ jar).
 
 ## 2. Configure a profile
 
-Put this in `~/.fleur/config.yml` (or `fleur.yml` in your project directory).
+Put this in `~/.config/fleur/config.yml` (or `~/.fleur/config.yml`, or
+`fleur.yml` in your project directory).
 See [config.md](config.md) for every option.
 
 ```yaml
@@ -47,8 +48,15 @@ profiles:
     steps:
       "*":     {time: 12h}                 # default wall time
       "bwa*":  {cpus: 16, mem: 64G}
-      "sort*": {mem: 32G, partition: bigmem}
+      "sort*": {mem: 32G}                  # add `partition: <name>` only if your site has one
 ```
+
+Partition, account and qos names are site-specific: use the ones `sinfo` and
+`sacctmgr show assoc user=$USER` list on your cluster. Before submitting
+anything, Fleur checks every partition named in the config against `sinfo`
+and stops with an error naming the offending setting, e.g.
+`partition "bigmem" (from steps."sort*") does not exist on this cluster
+(available: prod)`.
 
 Check what Fleur will use:
 
