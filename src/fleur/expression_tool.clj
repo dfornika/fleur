@@ -8,7 +8,8 @@
   (:require [fleur.command-line-tool :as clt]
             [fleur.expression :as expr]
             [fleur.runtime :as rt]
-            [fleur.staging :as stg]))
+            [fleur.staging :as stg]
+            [fleur.validate :as validate]))
 
 (defn bind-outputs
   "Map an ExpressionTool's evaluated `result` (expected to be an object) onto the
@@ -38,12 +39,15 @@
                   clt/assoc-inputs-with-default-values
                   (stg/resolve-inputs doc-basedir)
                   (clt/assoc-inputs-with-values provided)
-                  stg/load-contents-inputs)
+                  stg/load-contents-inputs
+                  (validate/validate-inputs! {:js? (clt/inline-javascript? tool)}))
          runtime (rt/make-runtime tool opts)
          context (clt/evaluation-context tool runtime)
          js? (clt/inline-javascript? tool)
          result (-> (expr/evaluate (:expression tool) context {:js? js?})
                     (stg/materialize-output-literals! doc-basedir))]
+     ;; Outputs are not type-checked: cwltool does not validate ExpressionTool
+     ;; results (e.g. null for an `Any` output is accepted).
      (-> tool
          (assoc :expressionResult result)
          (bind-outputs result)))))

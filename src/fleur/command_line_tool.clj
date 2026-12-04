@@ -8,6 +8,7 @@
             [fleur.runtime :as rt]
             [fleur.staging :as stg]
             [fleur.types :as types]
+            [fleur.validate :as validate]
             [fleur.docker :as docker]))
 
 (defn assoc-input-with-value
@@ -1005,12 +1006,15 @@
         ;; Job values resolve against the job base; declared `default:` values
         ;; against the document base (they may differ under the CLI).
         provided (stg/resolve-provided provided-inputs job-basedir)]
-    (-> tool
-        expand-std-stream-outputs
-        assoc-inputs-with-default-values
-        (stg/resolve-inputs doc-basedir)
-        (assoc-inputs-with-values provided)
-        stg/load-contents-inputs)))
+    (as-> tool t
+      (expand-std-stream-outputs t)
+      (assoc-inputs-with-default-values t)
+      (stg/resolve-inputs t doc-basedir)
+      (assoc-inputs-with-values t provided)
+      (stg/load-contents-inputs t)
+      (validate/validate-requirements! t)
+      (validate/validate-inputs! t {:context (evaluation-context t nil)
+                                    :js? (inline-javascript? t)}))))
 
 (defn run
   "End-to-end: `prepare` the tool against `provided-inputs`, then run it as a
