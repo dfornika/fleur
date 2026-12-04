@@ -167,6 +167,12 @@
 ;;; Execution
 ;;; ---------------------------------------------------------------------------
 
+(defn- loads-contents?
+  "True when a workflow input / step input spec requests `loadContents`
+   (top-level, or on a v1.0-style `inputBinding`)."
+  [spec]
+  (boolean (or (:loadContents spec) (get-in spec [:inputBinding :loadContents]))))
+
 (defn- seed-environment
   "Seed the environment with workflow input values, keyed by input id string:
    the provided job value (resolved against `job-basedir`), else the declared
@@ -174,9 +180,10 @@
    steps receive absolute File paths regardless of the runner's cwd."
   [inputs provided job-basedir doc-basedir]
   (into {} (map (fn [[iid spec]]
-                  [(name iid) (if (contains? provided iid)
-                                (stg/resolve-value job-basedir (get provided iid))
-                                (stg/resolve-value doc-basedir (:default spec)))])
+                  [(name iid) (cond-> (if (contains? provided iid)
+                                        (stg/resolve-value job-basedir (get provided iid))
+                                        (stg/resolve-value doc-basedir (:default spec)))
+                                (loads-contents? spec) stg/load-contents-value)])
                 inputs)))
 
 (defn- merge-sources
@@ -191,21 +198,57 @@
     (throw (ex-info (str "Unknown linkMerge method: " (pr-str link-merge))
                     {:linkMerge link-merge}))))
 
+(defn pick-value
+  "Apply a CWL `pickValue` method to `v` (the value after `linkMerge`; a
+   non-array value is treated as a one-element list):
+   - `first_non_null`: the first non-null element; fatal if all are null.
+   - `the_only_non_null`: the single non-null element; fatal unless exactly one.
+   - `all_non_null`: the array of non-null elements (possibly empty).
+   No method (nil) returns `v` unchanged. `what` names the parameter for error
+   messages."
+  [v method what]
+  (if (nil? method)
+    v
+    (let [non-null (filterv some? (if (sequential? v) v [v]))]
+      (case (name method)
+        "first_non_null"
+        (if (seq non-null)
+          (first non-null)
+          (throw (ex-info (str "pickValue first_non_null: all sources for '" what "' are null")
+                          {:pickValue method :param what})))
+        "the_only_non_null"
+        (if (= 1 (count non-null))
+          (first non-null)
+          (throw (ex-info (str "pickValue the_only_non_null: expected exactly one non-null source for '"
+                               what "', got " (count non-null))
+                          {:pickValue method :param what :n (count non-null)})))
+        "all_non_null"
+        non-null
+        (throw (ex-info (str "Unknown pickValue method: " (pr-str method))
+                        {:pickValue method :param what}))))))
+
 (defn- resolve-linked
   "Resolve a source ref (a single id string, or a vector of them) from the
-   environment, applying `linkMerge` when it draws from multiple sources. Used
-   for both step-input `source` and workflow-output `outputSource`."
-  [env src link-merge]
-  (cond
-    (nil? src)    nil
-    (vector? src) (merge-sources (mapv #(get env %) src) link-merge)
-    :else         (get env src)))
+   environment, applying `linkMerge` when it draws from multiple sources and
+   then `pickValue` (when given). Used for both step-input `source` and
+   workflow-output `outputSource`."
+  ([env src link-merge] (resolve-linked env src link-merge nil nil))
+  ([env src link-merge pick what]
+   (let [v (cond
+             (nil? src)    nil
+             (vector? src) (if (and (= 1 (count src)) (nil? link-merge))
+                             ;; A single-item source list without linkMerge is
+                             ;; not wrapped in a list (CWL; cwltool).
+                             (get env (first src))
+                             (merge-sources (mapv #(get env %) src) link-merge))
+             :else         (get env src))]
+     (if (and pick (some? src)) (pick-value v pick what) v))))
 
 (defn- resolve-in
   "Resolve one step input's value from the environment, applying `linkMerge` when
-   the input draws from multiple sources (a vector `source`)."
-  [env spec]
-  (resolve-linked env (:source spec) (:linkMerge spec)))
+   the input draws from multiple sources (a vector `source`), then `pickValue`."
+  [env spec what]
+  (resolve-linked env (:source spec) (:linkMerge spec) (:pickValue spec) what))
 
 (defn- resolve-step-base
   "Resolve a step's inputs into a job map {input-id value} by pulling each
@@ -214,8 +257,9 @@
    `apply-value-from`, so that for a scattered step it can run per scatter job."
   [step env]
   (into {} (for [[inp-id spec] (:in step)]
-             [inp-id (let [v (resolve-in env spec)]
-                       (if (and (nil? v) (contains? spec :default)) (:default spec) v))])))
+             [inp-id (let [v (resolve-in env spec (name inp-id))]
+                       (cond-> (if (and (nil? v) (contains? spec :default)) (:default spec) v)
+                         (loads-contents? spec) stg/load-contents-value))])))
 
 (defn- apply-value-from
   "Apply each input's `valueFrom` to a resolved job map `base`, evaluating with
@@ -260,23 +304,25 @@
       :else         (throw (ex-info "Step :run must be a process map or a file path"
                                     {:run run})))))
 
-(defn- req->class-map
-  "Normalize a requirements/hints collection (list-of-maps or map-by-class) into
-   {class-keyword spec}."
-  [reqs]
-  (cond
-    (map? reqs)        (into {} (map (fn [[k v]] [(keyword (name k)) (or v {})]) reqs))
-    (sequential? reqs) (into {} (map (fn [m] [(keyword (name (:class m))) (dissoc m :class)]) reqs))
-    :else              {}))
-
-(defn- inherit-requirements
-  "Propagate the workflow's requirements onto a step's process, with the
-   process's own requirements taking precedence (CWL requirement inheritance)."
-  [workflow tool]
-  (let [merged (merge (req->class-map (:requirements workflow))
-                      (req->class-map (:requirements tool)))]
+(defn inherit-requirements
+  "Propagate requirements and hints onto a step's process (CWL requirement
+   inheritance): the most specific entry of a class wins — the process's own,
+   then the step's, then the workflow's. A requirement at any level beats a
+   hint of the same class, so inherited requirements override the process's
+   hints (and such hints are dropped)."
+  [workflow step tool]
+  (let [reqs  (merge (process/req->class-map (:requirements workflow))
+                     (process/req->class-map (:requirements step))
+                     (process/req->class-map (:requirements tool)))
+        hints (apply dissoc
+                     (merge (process/req->class-map (:hints workflow))
+                            (process/req->class-map (:hints step))
+                            (process/req->class-map (:hints tool)))
+                     (keys reqs))]
     (cond-> tool
-      (seq merged) (assoc :requirements merged))))
+      (seq reqs)  (assoc :requirements reqs)
+      true        (dissoc :hints)
+      (seq hints) (assoc :hints hints))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Conditional execution (CWL Workflow.yml "Conditional execution")
@@ -361,7 +407,8 @@
    scattered input must be an array (CWL implicitly wraps a scattered parameter's
    type in an array); a missing or non-array value is a fatal error. If any
    scattered input is an *empty* array, all outputs are empty arrays and no jobs
-   run (CWL scatter rule). Each scatter job then has `valueFrom` applied (so a
+   run (CWL scatter rule); `nested_crossproduct` keeps the outer nesting
+   (`[[] []]` when the second input is empty). Each scatter job then has `valueFrom` applied (so a
    scattered input's `valueFrom` sees `self` = its element) and its `when` guard
    evaluated; skipped jobs contribute null to the output arrays. Job `i` runs
    with task path `<step path>/i`, so identical jobs get distinct work dirs."
@@ -374,7 +421,10 @@
         (throw (ex-info (str "scattered input " p " must be an array, got "
                              (if (nil? v) "nil (missing)" (pr-str v)))
                         {:input p :value v :scatter scatter}))))
-    (if (some empty? arrays)
+    ;; nested_crossproduct keeps its nesting even when an inner array is
+    ;; empty (e.g. [[] []]), so it is built normally below.
+    (if (and (some empty? arrays)
+             (not (and (= method :nested_crossproduct) (> (count scatter) 1))))
       (do (log/scatter-start! {:step step :path key :n 0 :method method})
           (log/scatter-done! {:step step :path key :n 0 :run-msecs 0})
           [(into {} (map (fn [o] [o []]) out-ids)) 0])
@@ -411,7 +461,7 @@
    evaluate `when`, run (or scatter) its process, and return the environment
    entries `{\"stepid/outputid\" value}` it contributes."
   [workflow sid step env {:keys [basedir js? opts]}]
-  (let [tool (inherit-requirements workflow (step-process step basedir opts))
+  (let [tool (inherit-requirements workflow step (step-process step basedir opts))
         base (resolve-step-base step env)
         step-name (name sid)
         path (conj (vec (:task-path opts)) step-name)
@@ -448,6 +498,31 @@
                         scatter? (assoc :n-tasks n-tasks))))
     (into {} (map (fn [out-id] [(str step-name "/" (name out-id)) (get outs out-id)])
                   (:out step)))))
+
+(def ^:private scalar-types
+  #{"null" "boolean" "int" "long" "float" "double" "string" "File" "Directory"})
+
+(defn- type-names
+  "The member types of a (possibly union) CWL type, as name strings (records,
+   arrays and enums as their `type` name)."
+  [t]
+  (cond
+    (sequential? t) (mapcat type-names t)
+    (map? t)        [(some-> (:type t) name)]
+    (nil? t)        []
+    :else           [(name t)]))
+
+(defn- check-output-shape
+  "A minimal workflow-output type check: an array value for an output whose
+   declared type admits no array (only scalar types) is a fatal error — e.g. an
+   `all_non_null` pickValue feeding a non-array output. Returns `v`."
+  [oid ospec v]
+  (let [ts (type-names (:type ospec))]
+    (when (and (sequential? v) (seq ts) (every? scalar-types ts))
+      (throw (ex-info (str "Workflow output '" (name oid) "' has type "
+                           (pr-str (:type ospec)) " but its value is an array")
+                      {:output oid :type (:type ospec)})))
+    v))
 
 (defn- run*
   [workflow provided-inputs {:keys [basedir job-basedir] :as opts}]
@@ -504,7 +579,10 @@
         ;; error (not the resulting cancellations) is rethrown.
         env (apply merge env0 (engine/await-all run (vals futs)))
         bound (into {} (for [[oid ospec] outputs]
-                         [oid (resolve-linked env (:outputSource ospec) (:linkMerge ospec))]))]
+                         [oid (check-output-shape
+                               oid ospec
+                               (resolve-linked env (:outputSource ospec) (:linkMerge ospec)
+                                               (:pickValue ospec) (name oid)))]))]
     (log/workflow-done! {:name wf-name :run-msecs (log/msecs-since wf-t0)})
     (assoc workflow :boundOutputs bound)))
 

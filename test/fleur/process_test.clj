@@ -67,3 +67,21 @@
   (testing "a Workflow file is preprocessed (refs shortened) and run end-to-end"
     (let [r (process/run-file "resources/linear_math.cwl" {:x 5})]
       (is (= 11 (get-in r [:boundOutputs :result]))))))
+
+(deftest job-requirements-test
+  (testing "cwl:requirements in the input object override the process's requirements"
+    (let [tool {:class "ExpressionTool"
+                :requirements [{:class "EnvVarRequirement" :envDef {:V "doc"}}]
+                :hints [{:class "ResourceRequirement" :coresMin 1}]
+                :inputs {:x {:type "int"}}}
+          [t job] (process/apply-job-requirements
+                   tool {:x 1 (keyword "cwl:requirements")
+                         [{:class "EnvVarRequirement" :envDef [{:envName "V" :envValue "job"}]}
+                          {:class "ResourceRequirement" :coresMin 4}]})]
+      (is (= {:x 1} job))
+      (is (= [{:envName "V" :envValue "job"}] (get-in t [:requirements :EnvVarRequirement :envDef])))
+      (is (= {:coresMin 4} (get-in t [:requirements :ResourceRequirement])))
+      (is (nil? (:hints t)))))
+  (testing "without cwl:requirements the tool is unchanged"
+    (let [tool {:class "ExpressionTool" :requirements [{:class "X"}]}]
+      (is (= [tool {:x 1}] (process/apply-job-requirements tool {:x 1}))))))

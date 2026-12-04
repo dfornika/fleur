@@ -196,6 +196,57 @@
     (sequential? v) (mapv unresolve-expression v)
     :else           v))
 
+(defn- workflow-ref-table
+  "For a (raw, cwljava-resolved) Workflow map, a table from the fully resolved
+   URI of every in-scope source to Fleur's form: a workflow input's URI -> its
+   leaf id, a step output's URI -> `stepid/outputid`. Built from the workflow's
+   own declarations, so nested (inline) sub-workflows whose ids share leaf names
+   with the enclosing workflow (e.g. a `step1` inside a `step1`) resolve to the
+   right scope."
+  [wf]
+  (let [inputs (:inputs wf)
+        steps  (:steps wf)]
+    (merge
+     (when (sequential? inputs)
+       (into {} (for [i inputs :let [id (:id i)] :when (string? id)]
+                  [id (short-id id)])))
+     (when (sequential? steps)
+       (into {} (for [s steps
+                      :let [sid (:id s)]
+                      :when (string? sid)
+                      o (:out s)
+                      :let [oid (if (map? o) (:id o) o)]
+                      :when (string? oid)]
+                  [oid (str (short-id sid) "/" (short-id oid))]))))))
+
+(defn- resolve-workflow-refs
+  "Rewrite every Workflow's step-input `:source` and output `:outputSource`
+   (fully resolved URIs from cwljava) to Fleur's scoped short form using
+   `workflow-ref-table`, recursing into inline `run` processes. Refs not found
+   in the table are left for `shorten-ids`."
+  [x]
+  (cond
+    (map? x)
+    (let [x (into {} (map (fn [[k v]] [k (resolve-workflow-refs v)]) x))]
+      (if (and (= "Workflow" (some-> (:class x) str)) (sequential? (:steps x)))
+        (let [table (workflow-ref-table x)
+              res   (fn [v] (cond
+                              (string? v)     (get table v v)
+                              (sequential? v) (mapv #(if (string? %) (get table % %) %) v)
+                              :else           v))]
+          (-> x
+              (update :steps (fn [steps]
+                               (mapv (fn [s]
+                                       (cond-> s
+                                         (sequential? (:in s))
+                                         (update :in (fn [in] (mapv #(cond-> % (contains? % :source) (update :source res)) in)))))
+                                     steps)))
+              (cond-> (sequential? (:outputs x))
+                (update :outputs (fn [outs] (mapv #(cond-> % (contains? % :outputSource) (update :outputSource res)) outs))))))
+        x))
+    (sequential? x) (mapv resolve-workflow-refs x)
+    :else x))
+
 (defn- shorten-ids
   "Rewrite cwljava's resolved identifier URIs to Fleur's short conventions:
    `:id` -> leaf name; `:source`/`:outputSource` -> `stepid/outputid` (or a
@@ -268,6 +319,7 @@
   [loaded fragment]
   (-> loaded
       java->clj
+      resolve-workflow-refs
       shorten-ids
       (select-process fragment)
       expand-types))

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Fleur is a Clojure library for running Common Workflow Language (CWL) workflows. It currently provides functionality to parse, execute, and manage CWL CommandLineTools and ExpressionTools, with support for Docker containers and schema validation via schema-salad. It can also run static-DAG `Workflow` processes with scatter/gather, conditional (`when`) execution, and multi-source `linkMerge`. Though most of that functionality is currently incomplete and not thoroughly tested.
+Fleur is a Clojure library for running Common Workflow Language (CWL) workflows. It currently provides functionality to parse, execute, and manage CWL CommandLineTools and ExpressionTools, with support for Docker containers and schema validation via schema-salad. It can also run static-DAG `Workflow` processes with scatter/gather, conditional (`when`) execution, multi-source `linkMerge`, and `pickValue`. Though most of that functionality is currently incomplete and not thoroughly tested.
 
 ## Architecture
 
@@ -129,7 +129,8 @@ The codebase is organized into these namespaces:
   concurrently (bounded by the executor); ExpressionTools and `when` guards
   evaluate in-process; a failure cancels in-flight tasks and is rethrown
   (fail fast). Wires each step's outputs into downstream inputs and
-  the workflow outputs, inherits requirements from the workflow onto steps, and
+  the workflow outputs, inherits requirements/hints onto steps (process >
+  step > workflow; requirements beat hints), and
   resolves each step's `run` (an inline process, or a CWL file reference —
   including the `file://` URIs cwljava produces — loaded via `fleur.preprocess`).
 - `fleur.main`: `cwl-runner`-style command-line entry point (`-main`,
@@ -340,7 +341,7 @@ or defaults.
 Every CWL document has a `class`. The four process types are `CommandLineTool`,
 `ExpressionTool`, `Workflow`, and `Operation`. Fleur handles `CommandLineTool`,
 `ExpressionTool`, and static-DAG `Workflow` processes with scatter/gather,
-conditional `when`, and multi-source `linkMerge` (all dispatched via
+conditional `when`, multi-source `linkMerge` and `pickValue` (all dispatched via
 `fleur.process/run`); `Operation` is not yet implemented. Input type shorthands (e.g. `n: int`, `int?`,
 `File[]`) are expanded by `fleur.preprocess/preprocess`, but `run` does not apply
 it automatically yet — preprocess the document first, or write inputs in full
@@ -534,5 +535,15 @@ This is the algorithm `build-command-line` implements (a port of cwltool's
 - ✅ Multi-source inputs (`linkMerge`): `merge_nested` (one entry per source, the
   default) and `merge_flattened` (concatenate, flattening array sources one
   level), on both step inputs and workflow output `outputSource`. Input
-  type-shorthand normalization lives in `fleur.preprocess`.
-- Remaining Workflow gaps: `Operation` process class; `pickValue`.
+  type-shorthand normalization lives in `fleur.preprocess`. A single-item
+  source list without `linkMerge` is not wrapped.
+- ✅ `pickValue` (`first_non_null`, `the_only_non_null`, `all_non_null`) on
+  step inputs and workflow outputs, after `linkMerge` (`fleur.workflow/pick-value`).
+- ✅ Workflow-level `loadContents` (workflow inputs and step inputs), step-level
+  `requirements`/`hints`, and `cwl:requirements` in the input object
+  (`fleur.process/apply-job-requirements`, highest precedence).
+- ✅ Inline sub-workflow source refs are resolved per scope in
+  `fleur.preprocess` (`resolve-workflow-refs`), so nested step ids that repeat
+  an enclosing step's id don't collide.
+- Remaining Workflow gaps: `Operation` process class; full workflow output
+  type validation (only an array-into-non-array check exists).
