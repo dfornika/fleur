@@ -1,0 +1,20 @@
+#!/bin/bash
+# Fake `sacct -n -P -X -o JobID,State,ExitCode -j ID[,ID...]`.
+# If $FAKE_SLURM_DIR/sacct-disabled exists it fails like a cluster without
+# accounting storage (callers should fall back to scontrol).
+set -u
+D="${FAKE_SLURM_DIR:?FAKE_SLURM_DIR not set}"
+if [[ -e "$D/sacct-disabled" ]]; then
+  echo "sacct: error: Slurm accounting storage is disabled" >&2
+  exit 1
+fi
+ids=""
+while (( $# )); do
+  case "$1" in -j) ids="$2"; shift 2 ;; *) shift ;; esac
+done
+IFS=, read -ra list <<< "$ids"
+for id in "${list[@]}"; do
+  f="$D/jobs/$id.state"
+  [[ -e "$f" ]] || continue
+  echo "$id|$(cat "$f")|$(cat "$D/jobs/$id.exit" 2>/dev/null || echo 0:0)"
+done

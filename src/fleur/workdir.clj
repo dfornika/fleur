@@ -12,6 +12,8 @@
      .command.err   the tool's stderr (unless redirected to a named file in out/)
      .command.log   the wrapper's own output (e.g. bash errors)
      .exitcode      the command's exit status, written by .command.run
+                    (with the SLURM executor, `.command.run` also carries the
+                    job's `#SBATCH` header; see `render-sbatch-header`)
      .task.edn      the task description (see `fleur.task`)
      .outputs.edn   the bound outputs of a successful task (see `fleur.cache`)
      out/           runtime.outdir, the tool's working directory
@@ -159,6 +161,63 @@
        "exit $code\n"))
 
 ;;; ---------------------------------------------------------------------------
+;;; Batch-scheduler headers (SLURM)
+;;; ---------------------------------------------------------------------------
+
+(defn slurm-time
+  "A SLURM `--time` value for `secs` seconds, rounded up to whole minutes:
+   `HH:MM:00`, or `D-HH:MM:00` from one day on."
+  [secs]
+  (let [mins (max 1 (long (Math/ceil (/ (double secs) 60.0))))
+        d (quot mins 1440)
+        h (quot (mod mins 1440) 60)
+        m (mod mins 60)]
+    (if (pos? d)
+      (format "%d-%02d:%02d:00" d h m)
+      (format "%02d:%02d:00" h m))))
+
+(defn slurm-job-name
+  "A job name: `parts` joined with `-`, characters other than letters, digits,
+   `_`, `.` and `-` replaced by `_`, at most 128 characters."
+  [& parts]
+  (let [s (str/replace (str/join "-" (remove str/blank? (map str parts))) #"[^A-Za-z0-9_.-]" "_")]
+    (subs s 0 (min 128 (count s)))))
+
+(defn render-sbatch-header
+  "The `#SBATCH` directives for `task` (see `fleur.task`): job name, work dir
+   (`--chdir`), wrapper output/error into `.command.log`, `--cpus-per-task`,
+   `--mem` (MiB) and `--time` from `:resources` (`:time-limit` seconds), GPUs
+   (`--gres=gpu:N`), and `partition`/`account`/`qos` plus extra
+   `clusterOptions` (all on one line, so `-C avx2`-style pairs work).
+   `opts`: `{:job-name :partition :account :qos :clusterOptions [..]}`."
+  [{:keys [dir resources]} {:keys [job-name partition account qos clusterOptions]}]
+  (let [{:keys [cores ram time-limit gpus]} resources
+        line #(str "#SBATCH " % "\n")
+        ;; '%' is a filename pattern character in --output/--error
+        log (str/replace (path dir :log) "%" "%%")]
+    (str (when job-name (line (str "--job-name=" job-name)))
+         (line (str "--chdir=" dir))
+         (line (str "--output=" log))
+         (line (str "--error=" log))
+         (line (str "--cpus-per-task=" (max 1 (long (Math/ceil (double (or cores 1)))))))
+         (when ram (line (str "--mem=" (max 1 (long (Math/ceil (double ram)))) "M")))
+         (when (and time-limit (pos? time-limit)) (line (str "--time=" (slurm-time time-limit))))
+         (when (and gpus (pos? gpus)) (line (str "--gres=gpu:" gpus)))
+         (when partition (line (str "--partition=" partition)))
+         (when account (line (str "--account=" account)))
+         (when qos (line (str "--qos=" qos)))
+         (when (seq clusterOptions) (line (str/join " " clusterOptions))))))
+
+(defn insert-header
+  "`script` with `header` lines inserted right after its `#!` line (batch
+   directives must precede the first command)."
+  [script header]
+  (let [i (str/index-of script "\n")]
+    (if (and i (str/starts-with? script "#!"))
+      (str (subs script 0 (inc i)) header (subs script (inc i)))
+      (str header script))))
+
+;;; ---------------------------------------------------------------------------
 ;;; Writing / reading
 ;;; ---------------------------------------------------------------------------
 
@@ -181,6 +240,18 @@
     (make-executable! (path dir :command-run))
     (spit (path dir :task) (with-out-str (pp/pprint (into (sorted-map) task))))
     task))
+
+(defn add-header!
+  "Insert `header` (e.g. `render-sbatch-header`) into the task's
+   `.command.run`."
+  [dir header]
+  (let [f (path dir :command-run)]
+    (spit f (insert-header (slurp f) header))))
+
+(defn write-task-edn!
+  "(Re)write `.task.edn` for `task` (e.g. to record a scheduler job id)."
+  [task]
+  (spit (path (:dir task) :task) (with-out-str (pp/pprint (into (sorted-map) task)))))
 
 (defn read-exitcode
   "The exit code recorded in `<dir>/.exitcode`, or nil if absent/unreadable."
