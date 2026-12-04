@@ -3,6 +3,7 @@
    point over the process types Fleur supports (CommandLineTool, ExpressionTool,
    and Workflow); workflow steps also run through here."
   (:require [fleur.command-line-tool :as clt]
+            [fleur.engine :as engine]
             [fleur.expression-tool :as et]
             [fleur.preprocess :as pre]
             [fleur.staging :as stg]))
@@ -10,19 +11,26 @@
 (defn run
   "Run an already-parsed CWL process `tool` against `provided-inputs`,
    dispatching on its `:class`. `opts` are passed through to the process-specific
-   runner. The document is assumed to be preprocessed/normalized — use `run-file`
+   runner (see `fleur.command-line-tool/run` for the run options: `:outdir`,
+   `:workdir`, `:executor`, ...). The document is assumed to be preprocessed/normalized — use `run-file`
    (or preprocess first) for raw CWL that needs type-DSL/`$import`/`$graph`
    handling."
   ([tool provided-inputs] (run tool provided-inputs {}))
   ([tool provided-inputs opts]
-   (case (some-> (:class tool) name)
-     "CommandLineTool" (clt/run tool provided-inputs opts)
-     "ExpressionTool"  (et/run tool provided-inputs opts)
-     ;; Resolved at call time to avoid a compile-time cycle
-     ;; (fleur.workflow requires fleur.process to run its steps).
-     "Workflow"        ((requiring-resolve 'fleur.workflow/run) tool provided-inputs opts)
-     (throw (ex-info (str "Unsupported process class: " (pr-str (:class tool)))
-                     {:class (:class tool)})))))
+   ;; A top-level call sets up the run (executor, work dir, session) and, with
+   ;; `:outdir`, publishes the final outputs there; nested calls (workflow
+   ;; steps) reuse the enclosing run. See `fleur.engine/with-run`.
+   (engine/with-run
+     opts
+     (fn [opts]
+       (case (some-> (:class tool) name)
+         "CommandLineTool" (clt/run tool provided-inputs opts)
+         "ExpressionTool"  (et/run tool provided-inputs opts)
+         ;; Resolved at call time to avoid a compile-time cycle
+         ;; (fleur.workflow requires fleur.process to run its steps).
+         "Workflow"        ((requiring-resolve 'fleur.workflow/run) tool provided-inputs opts)
+         (throw (ex-info (str "Unsupported process class: " (pr-str (:class tool)))
+                         {:class (:class tool)})))))))
 
 (defn run-file
   "Preprocess a CWL file (via `fleur.preprocess/preprocess-file`, cwljava by

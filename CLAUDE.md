@@ -42,9 +42,52 @@ The codebase is organized into these namespaces:
   `$import`/`$graph`), and `:schema-salad-tool` shells out to the Python tool.
 - `fleur.schema-salad`: Integration with schema-salad-tool (the
   `:schema-salad-tool` preprocessing backend) for full-fidelity CWL preprocessing.
-- `fleur.docker`: Docker execution — image resolution/pull, planning read-only
+- `fleur.docker`: Docker helpers — image resolution/pull, planning read-only
   input mounts + a read-write outdir/tmpdir mount, remapping input File paths to
-  their in-container locations, and assembling the `docker run` argv.
+  their in-container locations, and assembling the `docker run` argv. Used by
+  the `:docker` engine of `fleur.container`.
+- `fleur.task`: a **task** is a fully resolved CommandLineTool invocation as
+  plain data (label, `:hash`/`:cache-key`, argv, env, stdin/stdout/stderr,
+  staged entries, container spec, resources from ResourceRequirement/
+  ToolTimeLimit, successCodes). `build` hashes the prepared tool, prepares its
+  work dir, stages IWD/inputs into `out/`, evaluates the command line and writes
+  the scripts; `run` submits it to the run's executor, checks the exit code and
+  binds outputs from `out/`. `command-line-tool/run` = `prepare` + `task/run`.
+  `:cache-key` = SHA-256 over the canonical tool doc + input values with File
+  identity (path+size+mtime) + image; the work-dir `:hash` also mixes in the
+  run's session id and the task path (step path + scatter index), so concurrent
+  runs and identical scatter jobs never collide (Phase 1c `--resume` can replay
+  the session id or look up by cache-key).
+- `fleur.workdir`: Nextflow-style task directories
+  `<workdir>/<hh>/<rest-of-hash>/` holding `.command.sh` (shell-quoted argv,
+  `exec`ed), `.command.run` (self-contained bash wrapper: cd into `out/`,
+  env, stdin/stdout/stderr redirection, container invocation, writes
+  `.exitcode`), `.command.out`/`.command.err` (tool stdout/stderr unless
+  redirected to named files in `out/`), `.command.log` (wrapper output),
+  `.task.edn`, `out/` (= runtime.outdir, cwd) and `tmp/` (= runtime.tmpdir).
+  Rendering is pure; `write!` puts the files on disk.
+- `fleur.executor`: the `Executor` protocol — `(submit! ex task)` →
+  `CompletableFuture` of `{:task-id :exit :dir :start-ms :end-ms :run-msecs
+  :timed-out?}`, `(cancel! ex task-id)`, `(shutdown! ex)`.
+- `fleur.executor.local`: the local executor — runs `.command.run` via
+  `ProcessBuilder` on virtual threads, admitting tasks against a cores/RAM
+  budget (default: the machine; `:max-cores`/`:max-ram`); oversized requests
+  are clamped with a warning; enforces ToolTimeLimit; cancel kills the process
+  tree.
+- `fleur.container`: the container-runtime seam. `plan` builds an
+  engine-agnostic container spec (image, mounts as data, path-map, user,
+  network?, env, container outdir/tmpdir, name); multimethods `prepare!`
+  (pull), `wrap-argv` (prefix + tool argv for `.command.run`) and `kill-argv`
+  (force-stop on cancel/time-out, e.g. `docker rm -f fleur-<hash>`) dispatch on
+  `:engine` (`:docker` today; Apptainer later). Under a container,
+  `.command.run` puts the tool argv directly after the container prefix (no
+  shell needed in the image); `.command.sh` is what runs locally.
+- `fleur.engine`: run-level plumbing. `with-run` sets up one context per
+  top-level run (executor, work dir, session id, in-flight task set, root
+  failure) carried in `opts` under `:fleur.engine/run`; nested processes reuse
+  it. Provides the virtual-thread helpers (`async`, `after`, `await-all`) with
+  fail-fast semantics, and `publish-outputs`, which copies (hard-links from the
+  work dir) the final outputs into `:outdir` and rewrites the output object.
 - `fleur.expression-tool`: Execution of `ExpressionTool` processes — evaluate
   the tool's `expression` against the bound inputs and map the resulting object
   onto the declared outputs.
@@ -52,9 +95,13 @@ The codebase is organized into these namespaces:
   its `class` (`CommandLineTool` / `ExpressionTool` / `Workflow`). `run` takes an
   already-parsed process; `run-file` preprocesses a CWL file (cwljava by default)
   and then runs it — the end-to-end entry point for a document on disk.
-- `fleur.workflow`: Execution of linear (static-DAG) `Workflow` processes —
-  models step dependencies as an ubergraph digraph, runs steps in topological
-  order (rejecting cycles), wires each step's outputs into downstream inputs and
+- `fleur.workflow`: Execution of static-DAG `Workflow` processes —
+  models step dependencies as an ubergraph digraph (rejecting cycles) and runs
+  them with a **dataflow scheduler**: each step is a future that starts once the
+  steps it draws from are done, so independent steps and scatter jobs run
+  concurrently (bounded by the executor); ExpressionTools and `when` guards
+  evaluate in-process; a failure cancels in-flight tasks and is rethrown
+  (fail fast). Wires each step's outputs into downstream inputs and
   the workflow outputs, inherits requirements from the workflow onto steps, and
   resolves each step's `run` (an inline process, or a CWL file reference —
   including the `file://` URIs cwljava produces — loaded via `fleur.preprocess`).
@@ -66,9 +113,11 @@ The workflow involves:
 1. Preprocessing CWL files with schema-salad-tool to resolve references and validate schema
 2. Parsing the preprocessed CWL into Clojure data structures
 3. Binding input values and default values to tool inputs
-4. Building command lines from the tool specification and sorted inputs
-5. Executing commands via `clojure.java.shell`
-6. Handling Docker requirements when specified
+4. Building a task: command line, redirections, container spec, resources;
+   writing its work dir (`.command.sh`/`.command.run`)
+5. Submitting it to the executor (local: `ProcessBuilder` on virtual threads)
+6. Binding outputs from the task's `out/`, and at the end of a top-level run
+   publishing the final outputs into `--outdir`
 
 ## Development Commands
 
@@ -106,7 +155,10 @@ cwl-runner resources/linear_math.cwl job.json      # prints the outputs as JSON
 The document is preprocessed (cwljava by default) and run; the bound outputs
 are written to stdout as a JSON object. `bin/cwl-runner` finds the jar via
 `$FLEUR_JAR` or the newest `target/cwl-runner-*-standalone.jar`. Options:
-`--outdir DIR`, `--backend {cwljava,clojure,schema-salad-tool}`,
+`--outdir DIR` (publish final outputs there; without it they stay in the work
+dir), `-w/--workdir DIR` (task work dirs; default `$FLEUR_WORKDIR`, else
+`./work`), `--max-cores N`/`--max-ram MIB` (local executor budget; default the
+machine), `--backend {cwljava,clojure,schema-salad-tool}`,
 `--log-file PATH`, `--progress`/`--no-progress`, `-v/--verbose`, `-q/--quiet`,
 `--help`, `-V/--version`.
 
@@ -120,9 +172,11 @@ sinks:
   at debug level.
 
 The stderr view has two forms: a **live progress display** (finished steps
-scroll up as `✓` lines while one live line at the bottom tracks the running
-step, its scatter `k/n`, `step X/N`, and elapsed — driven by the
-`progress-handler` in `fleur.log`), and a **plain per-event line** fallback.
+scroll up as `✓` lines while a live block at the bottom tracks the running
+steps — one line with its scatter `k/n`, `step X/N`, and elapsed when a single
+step runs; a summary line plus one line per running step when several run
+concurrently — driven by the `progress-handler` in `fleur.log`; step events
+carry a unique `:path` key), and a **plain per-event line** fallback.
 The live view is **off by default** (conservative): pass `--progress` to opt in;
 `-q`/`--no-progress` keep it off. (The JVM has no cheap stderr-isatty check and
 `System/console` is nil whenever stdout is redirected — the common `… > out.json`
@@ -132,8 +186,9 @@ unit-tested.
 
 `-v/--verbose` lowers the (plain) stderr view to debug (shows commands/scatter
 detail); `-q/--quiet` limits it to warnings/errors. Tool exit codes are now checked:
-a non-success exit (honoring `successCodes`) logs a `tool-failed!` error and
-throws, instead of silently producing empty output. Fleur is **quiet by
+a non-success exit (honoring `successCodes`) or a ToolTimeLimit time-out logs a
+`tool-failed!` error and throws with the step, exit code, work dir and stderr
+tail. Task start/finish (`task-start!`/`task-done!`, debug) carry the work dir. Fleur is **quiet by
 default** as a library — requiring it removes Telemere's default stdout handler;
 call `fleur.log/init!` to enable sinks (the CLI does this automatically).
 Tests capture signals directly via Telemere's `with-signals` (see
@@ -152,7 +207,11 @@ Test files live in `test/`: `fleur.command-line-tool-test`,
 `fleur.expression-test`, `fleur.expression-tool-test`, `fleur.preprocess-test`,
 `fleur.process-test`, `fleur.workflow-test`, `fleur.runtime-test`,
 `fleur.staging-test`, `fleur.docker-test`, `fleur.cwljava-test`,
-`fleur.pipeline-test`, `fleur.log-test`, and `fleur.benchmark-test`. All should
+`fleur.pipeline-test`, `fleur.log-test`, `fleur.workdir-test`, `fleur.executor-test`
+(local executor: admission, clamping, cancel, time limit), `fleur.task-test`
+(hashing, work-dir layout, failure report, outdir publishing), and
+`fleur.benchmark-test`; `fleur.workflow-test` also covers scheduler concurrency
+and fail-fast. All should
 stay green. `fleur.cwljava-test` exercises the default `:cwljava` backend and
 runs as part of the normal suite (cwljava is a regular dependency).
 
@@ -301,13 +360,22 @@ This is the algorithm `build-command-line` implements (a port of cwltool's
   resolves `arguments`/`valueFrom`; the 1-arity form still emits them literally.
   `execute` and `bind-outputs` are likewise context-aware, evaluating
   `stdin`/`stdout`/`stderr` and output `glob`/`secondaryFiles`/`format`.
-- The `runtime` object is populated by `fleur.runtime/make-runtime` (outdir and
-  tmpdir are created as temp dirs unless supplied; cores/ram/outdirSize/
+- The `runtime` object is populated by `fleur.runtime/make-runtime`; for a task
+  its outdir/tmpdir are the work dir's `out/`/`tmp/` (cores/ram/outdirSize/
   tmpdirSize come from `ResourceRequirement` — `<x>Min`, else `<x>Max`, which
-  may be expressions over the bound inputs, rounded up — or defaults). `command-line-tool/run` ties the
-  whole pipeline together: defaults -> job values -> resolve input paths ->
-  runtime -> (optional stage-inputs) -> InitialWorkDirRequirement -> context ->
-  build -> execute -> bind-outputs.
+  may be expressions over the bound inputs, rounded up — or defaults).
+  `command-line-tool/run` ties the
+  whole pipeline together: `prepare` (defaults -> job values -> resolve input
+  paths -> loadContents) -> `fleur.task/build` (hash -> work dir -> runtime ->
+  input secondaryFiles/listings -> (optional stage-inputs) ->
+  InitialWorkDirRequirement (inputs re-pointed at staged copies) -> context ->
+  command line -> scripts; HOME/TMPDIR set to runtime.outdir/tmpdir) ->
+  executor -> exit check -> bind-outputs. `execute` (in-JVM
+  `clojure.java.shell`) remains for unit tests but is no longer on the run path.
+- Work dir default: the CLI uses `--workdir`/`$FLEUR_WORKDIR`/`./work`; the
+  library (`fleur.process/run` etc.) uses `:workdir`, else `$FLEUR_WORKDIR`,
+  else a fresh temp dir. `:outdir` (CLI `--outdir`) publishes the final outputs
+  there at the end of a top-level run; nested runs never publish.
 - Input Files are resolved to absolute paths (`fleur.staging/resolve-inputs`),
   so tools run in `runtime.outdir` still find their inputs. Following cwltool,
   path resolution uses two bases: `:job-basedir` for relative paths in the
@@ -340,13 +408,14 @@ This is the algorithm `build-command-line` implements (a port of cwltool's
   re-pointed at the staged copy (`stg/remap-paths`).
 - **Done**: `loadContents` on File inputs (top-level or `inputBinding`, first
   64 KiB) and on output `outputBinding` (incl. `outputEval`); `EnvVarRequirement`
-  in local (non-Docker) execution; `ShellCommandRequirement`;
+  (exported by `.command.run` locally, `docker run --env` in a container);
+  stdout/stderr stream straight to files (shell redirection in `.command.run`);
+  ToolTimeLimit (numeric/expression `timelimit`); `ShellCommandRequirement`;
   `InlineJavascriptRequirement.expressionLib`.
 - **Not yet done**: absolute IWD entrynames under Docker; staging inputs
   under their declared `basename` (and secondaryFiles next to them); output
-  type validation; symlink-vs-copy policy tuning; stdout/stderr are captured
-  then written to file (no streaming/binary redirection).
-  `EnvVarRequirement` (and HOME/TMPDIR) are passed under Docker via `-e`.
+  type validation; symlink-vs-copy policy tuning; task caching / `--resume`
+  (Phase 1c).
 - Preprocessing (`$import`/`$include`, `$graph`, identifier and type-name
   resolution) is defined by schema-salad. `fleur.preprocess` provides a
   backend-swappable API: the native `:clojure` backend currently does type-DSL

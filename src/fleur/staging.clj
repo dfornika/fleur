@@ -126,9 +126,12 @@
 (defn materialize-output-literals!
   "Write the File literals (`contents`, no location/path) and Directory
    literals (`listing`, no location/path) found in an output value into
-   `outdir` (as cwltool does for ExpressionTool results), returning the value
-   with their paths set. Relative listing entries resolve against `base-dir`."
-  [v outdir base-dir]
+   `outdir` (default: a fresh temp dir; the engine publishes final outputs
+   into `--outdir`), as cwltool does for ExpressionTool results, returning the
+   value with their paths set. Relative listing entries resolve against
+   `base-dir`."
+  ([v base-dir] (materialize-output-literals! v (literal-dir) base-dir))
+  ([v outdir base-dir]
   (cond
     (and (map? v) (#{"File" "Directory"} (some-> (:class v) name)))
     (if (and (nil? (:path v)) (nil? (:location v))
@@ -137,7 +140,7 @@
       v)
     (map? v)        (into (empty v) (map (fn [[k x]] [k (materialize-output-literals! x outdir base-dir)]) v))
     (sequential? v) (mapv #(materialize-output-literals! % outdir base-dir) v)
-    :else           v))
+    :else           v)))
 
 (defn resolve-file
   "Absolutize a File/Directory object's `:path` (or `:location`, decoding

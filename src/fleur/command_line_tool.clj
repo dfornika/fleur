@@ -403,7 +403,7 @@
   [v]
   (if (map? v) (:path v) v))
 
-(defn- tool-label
+(defn tool-label
   "A short human label for a tool's command-level log events, from its
    `baseCommand` (e.g. \"blastn\", \"makeblastdb\", \"python3\"), falling back to
    its class."
@@ -948,50 +948,6 @@
                                       (or (some-> (:loadListing input) name) default))])
                          inputs))))))
 
-(defn- run-docker
-  "Run a dockerized tool: mount inputs read-only and outdir/tmpdir read-write,
-   remap input paths to their container locations, build the command line with a
-   container-relative runtime, and wrap it in `docker run`. stdout/stderr are
-   captured and written to the host outdir (which is the mounted container
-   outdir), so `bind-outputs` collects results from the host side."
-  [tool req runtime {:keys [match-user? docker-user] :or {match-user? true} :as opts}]
-  (let [js? (inline-javascript? tool)
-        host-outdir (:outdir runtime)
-        c-outdir (docker/container-outdir req)
-        c-tmpdir docker/default-container-tmpdir
-        {:keys [mounts path-map]} (docker/plan-mounts tool host-outdir (:tmpdir runtime)
-                                                      c-outdir c-tmpdir)
-        host-context (evaluation-context tool runtime)
-        c-tool (docker/remap-tool-paths tool path-map)
-        c-context (evaluation-context c-tool (assoc runtime :outdir c-outdir :tmpdir c-tmpdir))
-        ;; stdin is piped into `docker run` from the host, so keep the host path
-        stdin (some-> (when (:stdin tool) (expr/evaluate (:stdin tool) host-context {:js? js?}))
-                      as-path)
-        stdout-name (when (:stdout tool) (expr/evaluate (:stdout tool) c-context {:js? js?}))
-        stderr-name (when (:stderr tool) (expr/evaluate (:stderr tool) c-context {:js? js?}))
-        user (or docker-user (when match-user? (docker/current-user)))
-        network (docker/network-arg tool c-context js?)
-        image (docker/ensure-image! req)
-        ;; InitialWorkDirRequirement stages onto the HOST outdir, so File/input
-        ;; sources must resolve to host paths; runtime.* references, however, are
-        ;; consumed inside the container, so use the container runtime there.
-        iwdr-context (assoc host-context :runtime (:runtime c-context))]
-    (stg/initial-work-dir! tool host-outdir iwdr-context js?)
-    (let [built (build-command-line c-tool c-context)
-          argv (docker/docker-run-argv image mounts c-outdir (:commandLine built)
-                                       {:user user :network network
-                                        :env (merge (cwl-env (:runtime c-context))
-                                                    (env-vars tool c-context js?))})
-          label (tool-label tool)
-          _ (log/command! {:step label :argv argv})
-          result (check-result! tool label
-                                (apply shell/sh (cond-> argv stdin (conj :in (io/file stdin)))))]
-      (when stdout-name (spit (io/file host-outdir stdout-name) (:out result)))
-      (when stderr-name (spit (io/file host-outdir stderr-name) (:err result)))
-      (-> built
-          (assoc :commandLine argv :executionResult result)
-          (bind-outputs (assoc host-context :container-outdir c-outdir))))))
-
 (defn- expand-stdin-input
   "Expand the CWL `stdin` input type shorthand: an input declared `type: stdin`
    becomes a `File` input and the tool reads it as standard input
@@ -1037,20 +993,45 @@
    (expand-stdin-input tool)
    (:outputs tool)))
 
-(defn run
-  "End-to-end convenience: apply defaults and `provided-inputs`, resolve input
-   File paths, build the `runtime` object and evaluation context, stage inputs,
-   then build the command line, execute, and bind outputs. Tools declaring a
-   `DockerRequirement` run inside a container (see `run-docker`).
+(defn prepare
+  "Bind a tool's inputs for execution: expand the stdout/stderr output
+   shorthands, apply `default`s (resolved against the document base `:basedir`)
+   and `provided-inputs` (job values, resolved against `:job-basedir`), and load
+   `loadContents` inputs. Input File paths end up absolute. Returns the tool with
+   each input's `:value` set."
+  [tool provided-inputs {:keys [basedir job-basedir]}]
+  (let [doc-basedir (or basedir (System/getProperty "user.dir"))
+        job-basedir (or job-basedir doc-basedir)
+        ;; Job values resolve against the job base; declared `default:` values
+        ;; against the document base (they may differ under the CLI).
+        provided (stg/resolve-provided provided-inputs job-basedir)]
+    (-> tool
+        expand-std-stream-outputs
+        assoc-inputs-with-default-values
+        (stg/resolve-inputs doc-basedir)
+        (assoc-inputs-with-values provided)
+        stg/load-contents-inputs)))
 
-   `opts` are passed to `fleur.runtime/make-runtime` (e.g. `{:outdir \"...\"}`)
-   plus staging controls:
+(defn run
+  "End-to-end: `prepare` the tool against `provided-inputs`, then run it as a
+   task (`fleur.task/run`): build the fully resolved invocation and its work
+   directory (`<workdir>/<hh>/<hash>/` with `.command.sh`/`.command.run`; `out/`
+   is runtime.outdir), submit it to the executor, check the exit code and bind
+   outputs from `out/`. Tools declaring a `DockerRequirement` run inside a
+   container (see `fleur.container`).
+
+   Options:
    - `:basedir`       document base directory, for resolving relative `File`
                       `default:` values (default: the current working directory)
    - `:job-basedir`   base directory for resolving relative paths in
                       `provided-inputs` (job values); defaults to `:basedir`.
                       cwltool resolves job paths relative to the job file, so the
                       CLI sets this to the job file's directory.
+   - `:outdir`        publish the final outputs into this directory (copies, or
+                      hard links from the work dir) and refer to them there.
+   - `:workdir`       where task work directories go (default: $FLEUR_WORKDIR,
+                      else a fresh temp dir); see `fleur.engine/with-run` for
+                      `:executor`, `:max-cores`, `:max-ram`, `:session-id`.
    - `:stage-inputs?` copy every input File/Directory into `runtime.outdir`
                       before running (default: false; paths stay absolute).
                       Ignored for dockerized tools, which mount inputs instead.
@@ -1059,37 +1040,5 @@
    - `:docker-user`   explicit `docker run --user` value (overrides
                       `:match-user?`), e.g. \"0:0\" to run as root."
   ([tool provided-inputs] (run tool provided-inputs {}))
-  ([tool provided-inputs {:keys [basedir job-basedir stage-inputs?] :as opts}]
-   (let [doc-basedir (or basedir (System/getProperty "user.dir"))
-         job-basedir (or job-basedir doc-basedir)
-         ;; Job values resolve against the job base; declared `default:` values
-         ;; against the document base (they may differ under the CLI).
-         provided (stg/resolve-provided provided-inputs job-basedir)
-         tool (-> tool
-                  expand-std-stream-outputs
-                  assoc-inputs-with-default-values
-                  (stg/resolve-inputs doc-basedir)
-                  (assoc-inputs-with-values provided)
-                  stg/load-contents-inputs)
-         runtime (rt/make-runtime tool opts)
-         tool (add-input-secondary-files tool (evaluation-context tool runtime)
-                                         (not (:fleur/nested? opts)))
-         tool (load-input-listings tool)
-         req (docker/docker-requirement tool)]
-     (if req
-       (run-docker tool req runtime opts)
-       (let [tool (cond-> tool
-                    stage-inputs? (stg/stage-inputs! (:outdir runtime)))
-             js? (inline-javascript? tool)
-             ;; InitialWorkDir entries staged from inputs: inputs now refer to
-             ;; the staged copies (as in cwltool)
-             staged (stg/initial-work-dir! tool (:outdir runtime)
-                                           (evaluation-context tool runtime) js?)
-             tool (update tool :inputs stg/remap-paths staged)
-             context (evaluation-context tool runtime)]
-         (-> tool
-             (build-command-line context)
-             (execute context)
-             (bind-outputs context)))))))
-
-
+  ([tool provided-inputs opts]
+   ((requiring-resolve 'fleur.task/run) (prepare tool provided-inputs opts) opts)))

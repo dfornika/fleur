@@ -56,7 +56,7 @@
       (is (= 42 (:parsed out))))))
 
 (deftest file-literal-output-test
-  (testing "a File literal returned by the expression is written into the outdir"
+  (testing "a File literal returned by the expression is written to disk"
     (let [outdir (str (java.nio.file.Files/createTempDirectory "et-out" (make-array java.nio.file.attribute.FileAttribute 0)))
           tool {:class "ExpressionTool"
                 :requirements [{:class "InlineJavascriptRequirement"}]
@@ -64,7 +64,7 @@
                 :outputs {:lit {:type "File"}}
                 :expression "${return {'lit': {'class': 'File', 'basename': 'a_file', 'contents': 'hi'}};}"}
           lit (get-in (et/run tool {} {:outdir outdir}) [:boundOutputs :lit])]
-      (is (= (str outdir "/a_file") (:path lit)))
+      (is (= "a_file" (.getName (io/file (:path lit)))))
       (is (= "hi" (slurp (:path lit)))))))
 
 (deftest explicit-null-keeps-default-test
