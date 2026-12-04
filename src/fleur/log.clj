@@ -42,71 +42,134 @@
 (def ^:private spinner-frames
   ["⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏"])
 
+(defn- step-key
+  "The key identifying one running step in the progress state: the event's
+   unique `:path` (distinguishes concurrent steps of the same name, e.g. inside
+   a scattered sub-workflow), falling back to its `:step` name."
+  [d]
+  (or (:path d) (:step d)))
+
 (defn update-progress
   "Fold one signal into the progress state. Pure. `now` is epoch millis.
-   State: {:total-steps :completed :current {:step :class :scatter {:done :n}}
-           :run-start :done?}."
+   State:
+     {:total-steps n :completed k :run-start ms :depth d :done? bool
+      :running {key {:step :class :scatter {:done :n} :start ms}}
+      :order   [key ...]}                 ; running steps, in start order
+   Several steps may run at once (dataflow scheduling). Nested sub-workflows add
+   their steps to `:total-steps`; the run is done when the outermost workflow
+   finishes."
   [state signal now]
-  (let [d (:data signal)]
+  (let [d (:data signal)
+        k (step-key d)
+        drop-step (fn [s] (-> s
+                              (update :running dissoc k)
+                              (update :order (fn [o] (vec (remove #{k} o))))))]
     (case (:id signal)
-      ::workflow-start   (assoc state :total-steps (:n-steps d) :completed 0
-                                :current nil :run-start now :done? false)
-      ::step-start       (assoc state :current {:step (:step d) :class (:class d)
-                                                :scatter nil})
-      ::scatter-start    (assoc-in state [:current :scatter] {:done 0 :n (:n d)})
-      ::scatter-progress (assoc-in state [:current :scatter] {:done (:done d) :n (:n d)})
+      ::workflow-start   (if (pos? (:depth state 0))
+                           (-> state
+                               (update :total-steps (fnil + 0) (or (:n-steps d) 0))
+                               (update :depth inc))
+                           (assoc state :total-steps (:n-steps d) :completed 0
+                                  :running {} :order [] :run-start now
+                                  :depth 1 :done? false))
+      ::step-start       (-> state
+                             (assoc-in [:running k] {:step (:step d) :class (:class d)
+                                                     :scatter nil :start now})
+                             (update :order (fn [o] (conj (vec (remove #{k} o)) k))))
+      (::scatter-start
+       ::scatter-progress) (if (get-in state [:running k])
+                             (assoc-in state [:running k :scatter]
+                                       {:done (:done d 0) :n (:n d)})
+                             state)
       (::step-done
-       ::step-skipped)   (-> state (update :completed (fnil inc 0)) (assoc :current nil))
-      ::workflow-done    (assoc state :done? true :current nil)
+       ::step-skipped)   (-> state (update :completed (fnil inc 0)) drop-step)
+      ::workflow-done    (let [depth (dec (:depth state 1))]
+                           (if (pos? depth)
+                             (assoc state :depth depth)
+                             (assoc state :depth 0 :done? true :running {} :order [])))
       state)))
 
 (defn- fmt-elapsed [ms]
   (let [s (quot ms 1000)] (format "%d:%02d" (quot s 60) (mod s 60))))
 
+(def ^:private max-live-steps
+  "At most this many running steps get their own live line."
+  8)
+
 (defn render-live
-  "Render the live bottom line for `state` at `now` (epoch millis). Assumes a
-   current step is set. Returns a string with no trailing newline."
+  "Render the live block for `state` at `now` (epoch millis), or nil when no
+   step is running. One running step renders as a single line
+   (`spinner  step  [tasks k/n]  i/N steps  elapsed`); several render as a
+   summary line followed by one line per running step (in start order, capped,
+   with a `… n more` line). Returns a string with no trailing newline."
   [state now]
   (let [elapsed (max 0 (- now (:run-start state 0)))
         frame   (nth spinner-frames (mod (quot elapsed 80) (count spinner-frames)))
-        {:keys [step scatter]} (:current state)
         total   (:total-steps state)
-        idx     (if total (min total (inc (:completed state 0))) (inc (:completed state 0)))
-        parts   (cond-> [frame (str step)]
-                  scatter (conj (str "tasks " (:done scatter) "/" (:n scatter)))
-                  true    (conj (str idx (when total (str "/" total)) " steps"))
-                  true    (conj (fmt-elapsed elapsed)))]
-    (str "[fleur] " (str/join "   " parts))))
+        done    (:completed state 0)
+        running (keep (:running state) (:order state))
+        tasks   (fn [scatter] (str "tasks " (:done scatter) "/" (:n scatter)))]
+    (case (count running)
+      0 nil
+      1 (let [{:keys [step scatter]} (first running)
+              idx (if total (min total (inc done)) (inc done))
+              parts (cond-> [frame (str step)]
+                      scatter (conj (tasks scatter))
+                      true    (conj (str idx (when total (str "/" total)) " steps"))
+                      true    (conj (fmt-elapsed elapsed)))]
+          (str "[fleur] " (str/join "   " parts)))
+      (let [shown (take max-live-steps running)
+            more  (- (count running) (count shown))
+            head  (str "[fleur] " (str/join "   " [frame
+                                                   (str done (when total (str "/" total)) " steps done")
+                                                   (str (count running) " running")
+                                                   (fmt-elapsed elapsed)]))
+            line  (fn [{:keys [step scatter start]}]
+                    (str "[fleur]     ▸ "
+                         (str/join "   " (cond-> [(str step)]
+                                             scatter (conj (tasks scatter))
+                                             true    (conj (fmt-elapsed (max 0 (- now (or start now)))))))))]
+        (str/join "\n" (cond-> (into [head] (map line shown))
+                         (pos? more) (conj (str "[fleur]     … " more " more"))))))))
+
+(defn- erase-lines
+  "Escape sequence erasing a live block of `n` lines, with the cursor on its
+   last line; leaves the cursor at the start of the block's first line."
+  [n]
+  (apply str erase-line (repeat (dec n) "\u001b[1A\u001b[K")))
 
 (def ^:private permanent-ids
   "Event ids that print a permanent (scrollback) line in progress mode; other
    events only update the live line (or are file-only)."
   #{::workflow-start ::step-done ::step-skipped ::image-pull ::tool-failed
-    ::workflow-done})
+    ::resources-clamped ::workflow-done})
 
 (defn progress-handler
   "A Telemere handler fn that renders live progress to `writer` (stderr).
-   0-arity (stop) clears any live line so the cursor ends on a clean row."
+   0-arity (stop) clears any live block so the cursor ends on a clean row."
   [writer]
-  (let [state (atom {:live? false})]
+  (let [state (atom {:live-lines 0})]
     (fn
       ([]
-       (when (:live? @state)
-         (.write writer erase-line)
-         (.flush writer)
-         (swap! state assoc :live? false)))
+       (locking state
+         (when (pos? (:live-lines @state))
+           (.write writer (erase-lines (:live-lines @state)))
+           (.flush writer)
+           (swap! state assoc :live-lines 0))))
       ([signal]
-       (let [now  (System/currentTimeMillis)
-             perm (when (permanent-ids (:id signal)) (force (:msg_ signal)))]
-         (when (:live? @state) (.write writer erase-line))
-         (when perm (.write writer (str "[fleur] " perm "\n")))
-         (swap! state update-progress signal now)
-         (let [s @state]
-           (if (or (:done? s) (nil? (:current s)))
-             (swap! state assoc :live? false)
-             (do (.write writer (render-live s now))
-                 (swap! state assoc :live? true))))
-         (.flush writer))))))
+       (locking state
+         (let [now  (System/currentTimeMillis)
+               perm (when (permanent-ids (:id signal)) (force (:msg_ signal)))]
+           (when (pos? (:live-lines @state)) (.write writer (erase-lines (:live-lines @state))))
+           (when perm (.write writer (str "[fleur] " perm "\n")))
+           (swap! state update-progress signal now)
+           (let [s @state
+                 live (when-not (:done? s) (render-live s now))]
+             (if live
+               (do (.write writer ^String live)
+                   (swap! state assoc :live-lines (count (str/split-lines live))))
+               (swap! state assoc :live-lines 0)))
+           (.flush writer)))))))
 
 (defn init!
   "Configure logging sinks. Options:
@@ -232,10 +295,37 @@
             {:level :debug :data data
              :msg (str "stderr[" step "]: " (first (str/split-lines (str/trim stderr))))}))
 
-(defn tool-failed! [{:keys [step exit] :as data}]
+(defn tool-failed! [{:keys [step exit workdir timed-out?] :as data}]
   (t/event! ::tool-failed
             {:level :error :data data
-             :msg (str "✗ " step " exited " exit)}))
+             :msg (str "✗ " step (if timed-out? " timed out" (str " exited " exit))
+                       (when workdir (str " (work dir: " workdir ")")))}))
+
+(defn task-start!
+  "A task (one CommandLineTool invocation) was submitted to the executor."
+  [{:keys [step workdir] :as data}]
+  (t/event! ::task-start
+            {:level :debug :data data
+             :msg (str "task " step " → " workdir)}))
+
+(defn task-done!
+  "A task finished (successfully or not); carries its exit code and work dir."
+  [{:keys [step exit workdir run-msecs] :as data}]
+  (t/event! ::task-done
+            {:level :debug :data data
+             :msg (str "task " step " exit " exit
+                       (when run-msecs (str " (" (fmt-dur run-msecs) ")"))
+                       " " workdir)}))
+
+(defn resources-clamped!
+  "A task requested more cores/RAM than the executor's whole budget and was
+   clamped to it."
+  [{:keys [step requested clamped] :as data}]
+  (t/event! ::resources-clamped
+            {:level :warn :data data
+             :msg (str "! " step " requests " (:cores requested) " cores / "
+                       (:ram requested) " MiB; clamped to " (:cores clamped)
+                       " cores / " (:ram clamped) " MiB (the executor budget)")}))
 
 (defn image-pull! [{:keys [image] :as data}]
   (t/event! ::image-pull
