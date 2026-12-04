@@ -142,7 +142,8 @@
   "Event ids that print a permanent (scrollback) line in progress mode; other
    events only update the live line (or are file-only)."
   #{::workflow-start ::step-done ::step-skipped ::image-pull ::tool-failed
-    ::resources-clamped ::workflow-done})
+    ::resources-clamped ::workflow-done ::run-start ::run-summary ::task-cached
+    ::cache-warning})
 
 (defn progress-handler
   "A Telemere handler fn that renders live progress to `writer` (stderr).
@@ -331,6 +332,44 @@
   (t/event! ::image-pull
             {:level :info :data data
              :msg (str "pulling image " image)}))
+
+;;; Runs, caching and --resume
+
+(defn run-start!
+  "A top-level run started: its generated name, run (session) id and, when
+   resuming, the run it resumes."
+  [{:keys [name run-id resumed-from cache-mode] :as data}]
+  (t/event! ::run-start
+            {:level :info :data data
+             :msg (str "run " name " (session " run-id ")"
+                       (when resumed-from (str " · resuming " (:name resumed-from)))
+                       (when (= :deep cache-mode) " · cache=deep"))}))
+
+(defn task-cached!
+  "A task was not executed: an identical earlier task's outputs were reused."
+  [{:keys [step workdir] :as data}]
+  (t/event! ::task-cached
+            {:level :info :data data
+             :msg (str "↺ " step " (cached)")}))
+
+(defn cache-warning!
+  "Something about caching/resume the user should know (no previous run, a
+   recording failure, mismatched cache modes)."
+  [{:keys [message] :as data}]
+  (t/event! ::cache-warning
+            {:level :warn :data data
+             :msg (str "! " message)}))
+
+(defn run-summary!
+  "A top-level run finished: status and how many tasks were executed vs reused
+   from the cache."
+  [{:keys [name status executed cached run-msecs] :as data}]
+  (t/event! ::run-summary
+            {:level (if (= status :failed) :error :info) :data data
+             :msg (str "run " name " " (clojure.core/name status) " · "
+                       executed " task" (when (not= 1 executed) "s") " executed, "
+                       cached " cached"
+                       (when run-msecs (str " (" (fmt-dur run-msecs) ")")))}))
 
 ;; Fleur is quiet by default: drop Telemere's built-in stdout handler as soon as
 ;; this namespace loads, so merely requiring Fleur never prints to stdout (which

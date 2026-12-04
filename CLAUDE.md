@@ -53,18 +53,42 @@ The codebase is organized into these namespaces:
   work dir, stages IWD/inputs into `out/`, evaluates the command line and writes
   the scripts; `run` submits it to the run's executor, checks the exit code and
   binds outputs from `out/`. `command-line-tool/run` = `prepare` + `task/run`.
-  `:cache-key` = SHA-256 over the canonical tool doc + input values with File
-  identity (path+size+mtime) + image; the work-dir `:hash` also mixes in the
-  run's session id and the task path (step path + scatter index), so concurrent
-  runs and identical scatter jobs never collide (Phase 1c `--resume` can replay
-  the session id or look up by cache-key).
+  `:input-key` = SHA-256 over the canonical tool doc (schema-salad `_:<uuid>`
+  blank-node ids stripped) + input values with File identity (path+size+mtime,
+  or content with `--cache=deep`) + image; the work-dir `:hash` mixes it with
+  the run's session id and the task path (step path + scatter index), so
+  concurrent runs and identical scatter jobs never collide. `:cache-key`
+  (`resolved-key`) is what `--resume` looks tasks up by: the input key plus the
+  resolved argv, env, stdin identity/stdout/stderr, container spec (image,
+  mounts, user, network, env), the content staged into `out/` (IWD), success
+  codes, cache mode and `fleur.cache/format-version`, with the task's own
+  work-dir path normalized away. A cache hit removes the freshly built
+  (never-run) dir and returns the recorded outputs; every success is recorded.
+- `fleur.cache`: task caching for `--resume`. `record!` writes a successful
+  task's bound outputs + output-file identities (size/mtime) to `.outputs.edn`
+  and indexes it in the run's cache index
+  (`<workdir>/.fleur/runs/<run-id>/cache/<hh>/<cache-key>.edn` → task dir);
+  `lookup` consults the *resumed* run's index and accepts an entry only if the
+  dir has a success `.exitcode`, a matching `.outputs.edn`, and every output
+  file unchanged. Hits are re-indexed into the current run (resume chains
+  work). Also `content-hash` (streamed SHA-256, memoized per path+size+mtime)
+  and `tree-identity` for `--cache=deep`/Directories. Index (not session-id
+  replay) so lookups survive scatter reordering and task-path changes.
+- `fleur.history`: persistent run history under `<workdir>/.fleur/`:
+  `runs/<run-id>/run.edn` (run id = session id, generated `adjective_scientist`
+  name claimed atomically under `names/`, status, start/end, document, command
+  line, cache mode, resumed-from, task counts, error) plus the run's cache
+  index; `find-run` resolves `--resume` refs (last run / name / id / unique id
+  prefix). All writes are atomic (temp file + rename); one directory per run
+  so a later `fleur clean` can prune runs.
 - `fleur.workdir`: Nextflow-style task directories
   `<workdir>/<hh>/<rest-of-hash>/` holding `.command.sh` (shell-quoted argv,
   `exec`ed), `.command.run` (self-contained bash wrapper: cd into `out/`,
   env, stdin/stdout/stderr redirection, container invocation, writes
   `.exitcode`), `.command.out`/`.command.err` (tool stdout/stderr unless
   redirected to named files in `out/`), `.command.log` (wrapper output),
-  `.task.edn`, `out/` (= runtime.outdir, cwd) and `tmp/` (= runtime.tmpdir).
+  `.task.edn`, `.outputs.edn` (recorded outputs of a successful task, for
+  `--resume`), `out/` (= runtime.outdir, cwd) and `tmp/` (= runtime.tmpdir).
   Rendering is pure; `write!` puts the files on disk.
 - `fleur.executor`: the `Executor` protocol — `(submit! ex task)` →
   `CompletableFuture` of `{:task-id :exit :dir :start-ms :end-ms :run-msecs
@@ -83,9 +107,12 @@ The codebase is organized into these namespaces:
   `.command.run` puts the tool argv directly after the container prefix (no
   shell needed in the image); `.command.sh` is what runs locally.
 - `fleur.engine`: run-level plumbing. `with-run` sets up one context per
-  top-level run (executor, work dir, session id, in-flight task set, root
-  failure) carried in `opts` under `:fleur.engine/run`; nested processes reuse
-  it. Provides the virtual-thread helpers (`async`, `after`, `await-all`) with
+  top-level run (executor, work dir, session id = run id, run name, cache
+  mode, resume source, task counts, in-flight task set, root failure) carried
+  in `opts` under `:fleur.engine/run`; nested processes reuse it. It records the
+  run in `fleur.history`, resolves `:resume` (true = last run, or a run
+  name/session id; library and CLI alike) and `:cache` (`:standard`/`:deep`),
+  and logs `run-start!`/`run-summary!` (executed vs cached task counts). Provides the virtual-thread helpers (`async`, `after`, `await-all`) with
   fail-fast semantics, and `publish-outputs`, which copies (hard-links from the
   work dir) the final outputs into `:outdir` and rewrites the output object.
 - `fleur.expression-tool`: Execution of `ExpressionTool` processes — evaluate
@@ -157,7 +184,10 @@ are written to stdout as a JSON object. `bin/cwl-runner` finds the jar via
 `$FLEUR_JAR` or the newest `target/cwl-runner-*-standalone.jar`. Options:
 `--outdir DIR` (publish final outputs there; without it they stay in the work
 dir), `-w/--workdir DIR` (task work dirs; default `$FLEUR_WORKDIR`, else
-`./work`), `--max-cores N`/`--max-ram MIB` (local executor budget; default the
+`./work`), `--resume [RUN]` (reuse unchanged tasks of the last run in the work
+dir, or of RUN — a run name or session id; a bare `--resume` followed by an
+existing file is treated as no-arg), `--cache {standard,deep}` (identify input
+files by path+size+mtime, or by content), `--max-cores N`/`--max-ram MIB` (local executor budget; default the
 machine), `--backend {cwljava,clojure,schema-salad-tool}`,
 `--log-file PATH`, `--progress`/`--no-progress`, `-v/--verbose`, `-q/--quiet`,
 `--help`, `-V/--version`.
@@ -188,7 +218,10 @@ unit-tested.
 detail); `-q/--quiet` limits it to warnings/errors. Tool exit codes are now checked:
 a non-success exit (honoring `successCodes`) or a ToolTimeLimit time-out logs a
 `tool-failed!` error and throws with the step, exit code, work dir and stderr
-tail. Task start/finish (`task-start!`/`task-done!`, debug) carry the work dir. Fleur is **quiet by
+tail. Task start/finish (`task-start!`/`task-done!`, debug) carry the work dir.
+Each top-level run logs `run <name> (session <id>)` at the start and a summary
+`run <name> succeeded · N tasks executed, M cached` at the end; a cache hit
+logs `↺ step (cached)` (`task-cached!`). Fleur is **quiet by
 default** as a library — requiring it removes Telemere's default stdout handler;
 call `fleur.log/init!` to enable sinks (the CLI does this automatically).
 Tests capture signals directly via Telemere's `with-signals` (see
@@ -209,7 +242,9 @@ Test files live in `test/`: `fleur.command-line-tool-test`,
 `fleur.staging-test`, `fleur.docker-test`, `fleur.cwljava-test`,
 `fleur.pipeline-test`, `fleur.log-test`, `fleur.workdir-test`, `fleur.executor-test`
 (local executor: admission, clamping, cancel, time limit), `fleur.task-test`
-(hashing, work-dir layout, failure report, outdir publishing), and
+(hashing, work-dir layout, failure report, outdir publishing), `fleur.cache-test`
+(`--resume`: hits/misses, partial workflow resume, scatter reorder, deep
+hashing, output validation, failed tasks, concurrent runs, history), and
 `fleur.benchmark-test`; `fleur.workflow-test` also covers scheduler concurrency
 and fail-fast. All should
 stay green. `fleur.cwljava-test` exercises the default `:cwljava` backend and
