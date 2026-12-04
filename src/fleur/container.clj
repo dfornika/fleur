@@ -24,9 +24,12 @@
                  (mounts, user, network, env, workdir, image) followed by the
                  tool's argv;
    - `kill-argv` a command that force-stops the container on cancellation.
-   Mounts stay data until `wrap-argv` renders them, so an Apptainer engine can
-   render the same spec as `--bind` flags."
-  (:require [fleur.docker :as docker]
+   Mounts stay data until `wrap-argv` renders them, so the `:apptainer` engine
+   (`fleur.apptainer`) renders the same spec as `--bind` flags. Engine
+   settings (e.g. the apptainer `cacheDir`) travel in the spec's
+   `:engine-opts`."
+  (:require [fleur.apptainer :as apptainer]
+            [fleur.docker :as docker]
             [fleur.expression :as expr]
             [fleur.runtime :as rt]))
 
@@ -111,6 +114,29 @@
 
 (defmethod kill-argv :docker [spec]
   (when (:name spec) ["docker" "rm" "-f" (:name spec)]))
+
+;;; ---------------------------------------------------------------------------
+;;; Apptainer / Singularity (see fleur.apptainer)
+;;; ---------------------------------------------------------------------------
+
+(defmethod prepare! :apptainer [spec]
+  (let [o (:engine-opts spec)
+        bin (apptainer/find-binary (:binary o))
+        sif (apptainer/ensure-sif! (:image spec)
+                                   (or (:cacheDir o) "sif")
+                                   (cond-> {:binary bin}
+                                     (:pullRetries o) (assoc :retries (:pullRetries o))
+                                     (:pullTimeout o) (assoc :timeout (long (:pullTimeout o)))
+                                     (contains? o :dockerDaemonFallback)
+                                     (assoc :docker-fallback? (:dockerDaemonFallback o))))]
+    (assoc spec :binary bin :sif sif)))
+
+(defmethod wrap-argv :apptainer [spec argv]
+  (apptainer/exec-argv spec argv))
+
+;; Killing the `apptainer exec` process tree stops the container (its PID
+;; namespace dies with it): no separate kill command.
+(defmethod kill-argv :apptainer [_] nil)
 
 (defmethod kill-argv :default [_] nil)
 

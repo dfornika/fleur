@@ -7,6 +7,8 @@
    `::run`:
 
      {:executor   <fleur.executor/Executor>  ; local by default, shut down at the end
+      :executor-kind :local|:slurm           ; which executor (config `executor`)
+      :config     {…}                        ; the normalized run config (fleur.config)
       :workdir    \"/abs/work\"                ; task work directories live here
       :session-id \"uuid\"                     ; part of every task hash; = run id
       :run-name   \"brave_curie\"              ; generated name (fleur.history)
@@ -278,6 +280,46 @@
                               {:resume ref :workdir workdir}))))))))
 
 ;;; ---------------------------------------------------------------------------
+;;; Executor / container engine selection
+;;; ---------------------------------------------------------------------------
+
+(defn executor-kind
+  "The executor to use: `:executor-kind` in opts, else the config's
+   `executor`, else `:local`."
+  [opts]
+  (or (some-> (:executor-kind opts) name keyword)
+      (get-in opts [:config :executor])
+      :local))
+
+(defn container-engine
+  "The container engine for tools with a DockerRequirement: `:container-engine`
+   in opts, else the config's `container.engine` (`singularity` is the
+   apptainer engine under its old binary name), else nil (= docker)."
+  [opts]
+  (some-> (or (:container-engine opts) (get-in opts [:config :container :engine]))
+          name keyword
+          (#(if (= % :singularity) :apptainer %))))
+
+(defn make-executor
+  "Create the executor of `kind` for a run named `run-name`:
+   - `:local`: budget from `:max-cores`/`:max-ram` in opts, else the config's
+     `local.maxCores`/`local.maxRam`, else the machine;
+   - `:slurm`: `fleur.executor.slurm`, configured by the config's `slurm`
+     section."
+  [kind cfg opts run-name]
+  (case kind
+    :local (local/make-executor
+            (cond-> {}
+              (or (:max-cores opts) (get-in cfg [:local :maxCores]))
+              (assoc :max-cores (or (:max-cores opts) (get-in cfg [:local :maxCores])))
+              (or (:max-ram opts) (get-in cfg [:local :maxRam]))
+              (assoc :max-ram (or (:max-ram opts) (get-in cfg [:local :maxRam])))))
+    :slurm ((requiring-resolve 'fleur.executor.slurm/make-executor)
+            (assoc (:slurm cfg) :run-name run-name))
+    (throw (ex-info (str "unknown executor " (pr-str kind) " (expected local or slurm)")
+                    {:executor kind}))))
+
+;;; ---------------------------------------------------------------------------
 ;;; with-run
 ;;; ---------------------------------------------------------------------------
 
@@ -285,8 +327,12 @@
   "Call `(f opts)` inside a run context. Nested calls (opts already carrying
    one) just call `f`. A top-level call:
 
-   - uses `(:executor opts)` or creates a local executor (budget from
-     `:max-cores`/`:max-ram`, default the machine) that it shuts down at the end;
+   - uses `(:executor opts)` or creates one (see `make-executor`: local, or
+     SLURM per `:executor-kind`/the `:config`'s `executor`) that it shuts down
+     at the end;
+   - carries the run config (`:config`, see `fleur.config`: per-step resource
+     overrides, retry policy) and the container engine (`:container-engine`,
+     `:container-opts`) down to every task;
    - uses the work directory from `resolve-workdir` (`:workdir`, else
      `$FLEUR_WORKDIR`, else a temp dir) and a fresh `:session-id` (unless
      given), which is also the run id;
@@ -320,9 +366,14 @@
                                          (:document opts)     (assoc :document (str (:document opts)))
                                          (:command-line opts) (assoc :command-line (vec (:command-line opts)))
                                          resume-from (assoc :resumed-from (select-keys resume-from [:run-id :name]))))
+          cfg (or (:config opts) {})
+          kind (executor-kind opts)
+          engine (container-engine opts)
           executor (or (:executor opts)
-                       (local/make-executor (select-keys opts [:max-cores :max-ram])))
+                       (make-executor kind cfg opts (:name rec)))
           run {:executor executor
+               :executor-kind kind
+               :config cfg
                :workdir workdir
                :session-id session-id
                :run-name (:name rec)
@@ -343,9 +394,25 @@
                                          :executed (:executed tasks) :cached (:cached tasks)
                                          :run-msecs (quot (- (System/nanoTime) t0) 1000000)})))]
       (log/run-start! {:name (:name rec) :run-id session-id :workdir workdir
-                       :resumed-from (:resume-from run) :cache-mode mode})
+                       :resumed-from (:resume-from run) :cache-mode mode
+                       :executor (if (:executor opts) :custom kind)
+                       :container-engine engine
+                       :profiles (:profiles-applied cfg)})
+      (when (and (= kind :slurm) (str/starts-with? workdir "/tmp/"))
+        (log/config-warning! {:message (str "the work directory " workdir " is under /tmp: SLURM jobs "
+                                            "on other nodes may not see it (use a shared filesystem, --workdir)")}))
       (try
-        (let [result (f (assoc opts ::run run))
+        (let [result (f (cond-> (assoc opts ::run run)
+                          (and engine (not (:container-engine opts))) (assoc :container-engine engine)
+                          (not (:container-opts opts))
+                          (assoc :container-opts
+                                 (cond-> (get-in cfg [:container :apptainer])
+                                   ;; `singularity` = the apptainer engine with that binary
+                                   (and (= :singularity (some-> (or (:container-engine opts)
+                                                                    (get-in cfg [:container :engine]))
+                                                                name keyword))
+                                        (not (get-in cfg [:container :apptainer :binary])))
+                                   (assoc :binary "singularity")))))
               result (if (and (:outdir opts) (map? result) (contains? result :boundOutputs))
                        (update result :boundOutputs publish-outputs (:outdir opts) workdir)
                        result)]

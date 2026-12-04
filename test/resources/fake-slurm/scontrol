@@ -1,0 +1,11 @@
+#!/bin/bash
+# Fake `scontrol show job -o ID`.
+set -u
+D="${FAKE_SLURM_DIR:?FAKE_SLURM_DIR not set}"
+id="${@: -1}"
+f="$D/jobs/$id.state"
+if [[ ! -e "$f" ]]; then
+  echo "slurm_load_jobs error: Invalid job id specified" >&2
+  exit 1
+fi
+echo "JobId=$id JobName=fake UserId=me(1000) JobState=$(cat "$f") Reason=None ExitCode=$(cat "$D/jobs/$id.exit" 2>/dev/null || echo 0:0)"

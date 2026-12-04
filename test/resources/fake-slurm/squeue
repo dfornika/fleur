@@ -1,0 +1,28 @@
+#!/bin/bash
+# Fake `squeue -h -t all -o '%i %T' -u USER`: prints "<id> <state>" for every
+# job in $FAKE_SLURM_DIR. Knobs (files in $FAKE_SLURM_DIR):
+#   squeue-fail-every N   every Nth call fails (exit 1), like a busy controller
+#   min-job-age S         finished jobs disappear S seconds after they ended
+#                         (default 300, like SLURM's MinJobAge)
+set -u
+D="${FAKE_SLURM_DIR:?FAKE_SLURM_DIR not set}"
+knob() { cat "$D/$1" 2>/dev/null || echo "$2"; }
+n=$(( $(cat "$D/squeue-calls" 2>/dev/null || echo 0) + 1 ))
+echo $n > "$D/squeue-calls"
+every=$(knob squeue-fail-every 0)
+if (( every > 0 && n % every == 0 )); then
+  echo "squeue: error: slurm_load_jobs error: Socket timed out on send/recv operation" >&2
+  exit 1
+fi
+age=$(knob min-job-age 300)
+now=$(date +%s)
+for f in "$D"/jobs/*.state; do
+  [[ -e "$f" ]] || continue
+  id=$(basename "$f" .state)
+  s=$(cat "$f")
+  case "$s" in
+    PENDING|RUNNING|COMPLETING) echo "$id $s" ;;
+    *) (( now - $(stat -c %Y "$f") < age )) && echo "$id $s" ;;
+  esac
+done
+exit 0

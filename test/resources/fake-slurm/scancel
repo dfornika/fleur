@@ -1,0 +1,19 @@
+#!/bin/bash
+# Fake `scancel ID...`: kills each job's process group, state CANCELLED.
+# Every call is appended to $FAKE_SLURM_DIR/scancel.log.
+set -u
+D="${FAKE_SLURM_DIR:?FAKE_SLURM_DIR not set}"
+echo "$*" >> "$D/scancel.log"
+for id in "$@"; do
+  f="$D/jobs/$id.state"
+  [[ -e "$f" ]] || continue
+  case "$(cat "$f")" in
+    PENDING|RUNNING)
+      echo CANCELLED > "$f.tmp" && mv "$f.tmp" "$f"
+      echo "0:15" > "$D/jobs/$id.exit"
+      pg=$(cat "$D/jobs/$id.pgid" 2>/dev/null)
+      [[ -n "$pg" ]] && kill -TERM -- "-$pg" 2>/dev/null
+      ;;
+  esac
+done
+exit 0

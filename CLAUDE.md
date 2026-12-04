@@ -101,12 +101,59 @@ The codebase is organized into these namespaces:
   budget (default: the machine; `:max-cores`/`:max-ram`); oversized requests
   are clamped with a warning; enforces ToolTimeLimit; cancel kills the process
   tree.
+- `fleur.executor.slurm`: the SLURM executor. Inserts an `#SBATCH` header
+  (`fleur.workdir/render-sbatch-header`: job name `fleur-<run>-<step>`,
+  `--chdir`, output into `.command.log`, `--cpus-per-task`, `--mem`, `--time`,
+  `--gres=gpu:N`, partition/account/qos/clusterOptions with per-step
+  `:executor-opts`) into `.command.run` and submits it with
+  `sbatch --parsable` from one submitter thread (a `queueSize` semaphore, a
+  `submitRateLimit` gap, retries with backoff). One poller thread batches
+  `squeue -h -t all -o '%i %T' -u <user>`. A job completes when it has left
+  the queue and its `.exitcode` is visible (waiting up to
+  `exitcodeReadTimeout` for NFS lag). For a job killed without `.exitcode`,
+  the final state comes from squeue, then `sacct`, then `scontrol show job`,
+  or from slurmstepd's kill message in `.command.log`; the result carries
+  `:job-id`, `:state` and `:reason` (`:oom`/`:timeout`/`:node-fail`/
+  `:preempted`/`:killed`/`:missing-exitcode`). Flaky polls are skipped.
+  `cancel!`/`shutdown!` and a JVM shutdown hook (Ctrl-C) scancel. Commands
+  are configurable (`slurm.commands`); tests use the shims in
+  `test/resources/fake-slurm/`. With a non-local executor, `.command.run`
+  enforces ToolTimeLimit itself (`timeout -k 10`, `.timedout` marker) and
+  SLURM `--time` is set 10% (at least 60s) higher as a backstop.
+- `fleur.config`: run configuration (see `docs/config.md`). Sources:
+  `~/.fleur/config.yml` (`$FLEUR_HOME`), then `./fleur.yml`, then each
+  `-c FILE`, then `-p` profiles, then CLI flags. Validated into a normalized
+  map: keyword keys as in YAML, sizes in MiB, durations in seconds, `steps` as
+  an ordered `[glob settings]` vector. Errors carry the key path and a
+  did-you-mean hint. `step-settings` (glob matching against the step path,
+  the innermost step name and the label), `retry-policy`, `retryable?`. The
+  run context carries it as `:config`. `fleur.task/build` applies the step
+  settings (cpus/mem/time/gpus override ResourceRequirement and
+  `runtime.cores`/`ram`; SLURM options go into `:executor-opts`).
+  `fleur.task/run` implements retries for every executor: a failure matching
+  `retryOn` reruns in a fresh work dir (the attempt is mixed into the hash,
+  not the cache key), with memory × `memoryFactor` after an OOM (reason
+  `:oom` or exit 137) and time × `timeFactor` after a time-out, capped.
+- `fleur.apptainer`: the `:apptainer` container engine (methods in
+  `fleur.container`). `ensure-sif!` converts a `docker://` image once into
+  `<cacheDir>/<sanitized-image>.sif` (default `<workdir>/sif`). Concurrent
+  pulls of one image are safe: a per-image in-JVM lock plus a file lock, a
+  temp file, then an atomic rename. Pulls retry with backoff and fall back to
+  `docker save` from a local daemon. Pulls run JVM-side (on the submit host,
+  before SLURM submission). `exec-argv` renders the same plan as Docker:
+  `apptainer exec --containall --cleanenv --home <out>:<outdir> --pwd
+  <outdir> --bind ...` (`--mount` for paths with `:`/`,`). Env goes through
+  `APPTAINERENV_*`/`SINGULARITYENV_*` (not `--env`, which splits on commas).
+  `--net --network none` without NetworkAccess (works unprivileged), `--nv`
+  for GPU tasks; `singularity` works as a fallback binary.
 - `fleur.container`: the container-runtime seam. `plan` builds an
   engine-agnostic container spec (image, mounts as data, path-map, user,
   network?, env, container outdir/tmpdir, name); multimethods `prepare!`
   (pull), `wrap-argv` (prefix + tool argv for `.command.run`) and `kill-argv`
   (force-stop on cancel/time-out, e.g. `docker rm -f fleur-<hash>`) dispatch on
-  `:engine` (`:docker` today; Apptainer later). Under a container,
+  `:engine` (`:docker`, `:apptainer`; `container.engine`/`--container-engine`,
+  `none` = run DockerRequirement tools on the host; engine settings travel in
+  the spec's `:engine-opts`). Under a container,
   `.command.run` puts the tool argv directly after the container prefix (no
   shell needed in the image); `.command.sh` is what runs locally.
 - `fleur.engine`: run-level plumbing. `with-run` sets up one context per
@@ -194,7 +241,23 @@ existing file is treated as no-arg), `--cache {standard,deep}` (identify input
 files by path+size+mtime, or by content), `--max-cores N`/`--max-ram MIB` (local executor budget; default the
 machine), `--backend {cwljava,clojure,schema-salad-tool}`,
 `--log-file PATH`, `--progress`/`--no-progress`, `-v/--verbose`, `-q/--quiet`,
-`--help`, `-V/--version`.
+`--help`, `-V/--version`. Run config (see `docs/config.md`, `docs/slurm.md`):
+`-c/--config FILE` (repeatable), `-p/--profile a,b`, `--executor
+{local,slurm}`, `--container-engine {docker,apptainer,singularity,none}`,
+`--max-retries N`, `--no-config`, `--show-config`. The run header shows the
+executor, container engine and profiles. `--progress` also shows SLURM job
+counts (`jobs: N pending · M running`).
+
+### HPC (SLURM + Apptainer) development
+`scripts/dev-slurm.sh {install,start,stop,status}` sets up a single-node SLURM
+23.11 in a dev container (munge, `proctrack/linuxproc`, `task/none`, no
+cgroup.conf, `bf_interval=1`, `OverMemoryKill` so OOM kills can be tested; no
+accounting, so `sacct` fails and Fleur falls back to `scontrol`). Apptainer
+comes from `ppa:apptainer/ppa`. As root in a restricted container it needs
+`root default capabilities = no` in `/etc/apptainer/apptainer.conf`;
+unprivileged use needs `/dev/fuse` access (or `runOptions: --unsquash`).
+`RUNNER_ARGS="--container-engine apptainer" scripts/conformance.sh --tags docker`
+runs the conformance tests under apptainer.
 
 Startup: `build.clj` AOT-compiles **every** namespace under `src/` (several are
 loaded lazily via `requiring-resolve`, which would otherwise compile from
@@ -258,7 +321,14 @@ Test files live in `test/`: `fleur.command-line-tool-test`,
 (`--resume`: hits/misses, partial workflow resume, scatter reorder, deep
 hashing, output validation, failed tasks, concurrent runs, history), and
 `fleur.benchmark-test`; `fleur.workflow-test` also covers scheduler concurrency
-and fail-fast. All should
+and fail-fast; `fleur.config-test` (parsing, validation messages, merging,
+profiles, step globs, retry policy, end-to-end retry with memory escalation),
+`fleur.apptainer-test` (naming, concurrent SIF pulls with a fake binary,
+exec argv; a real-apptainer run, guarded) and `fleur.slurm-test` (the SLURM
+executor against fake sbatch/squeue/sacct/scontrol/scancel: completion,
+kills without `.exitcode`, accounting fallbacks, the wrapper time guard, NFS
+lag, cancel, queue size, rate limit, flaky commands, a scatter workflow with
+an OOM retry). All should
 stay green. `fleur.cwljava-test` exercises the default `:cwljava` backend and
 runs as part of the normal suite (cwljava is a regular dependency).
 

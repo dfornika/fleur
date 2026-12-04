@@ -1,0 +1,31 @@
+#!/bin/bash
+# Fake `apptainer` for fleur.apptainer tests.
+#   apptainer pull [--force] DEST URI
+# sleeps, then writes DEST (in two steps, so a reader that saw DEST early would
+# see a short file). Every pull is appended to <dir of DEST>/pulls.log; if
+# <dir of DEST>/fail-first holds N, the first N pulls fail like a registry 429.
+set -u
+case "${1:-}" in
+  pull)
+    shift
+    [[ "${1:-}" == "--force" ]] && shift
+    dest="$1"; uri="$2"
+    dir="$(dirname "$dest")"
+    log="$dir/pulls.log"
+    n=$(cat "$log" 2>/dev/null | wc -l)
+    echo "pull $uri" >> "$log"
+    sleep 0.5
+    fail=$(cat "$dir/fail-first" 2>/dev/null || echo 0)
+    if (( n < fail )); then
+      echo "FATAL: reading digest latest: StatusCode: 429" >&2
+      exit 255
+    fi
+    printf 'SIF ' > "$dest"
+    sleep 0.1
+    printf '%s\n' "$uri" >> "$dest"
+    ;;
+  *)
+    echo "fake apptainer: unsupported: $*" >&2
+    exit 1
+    ;;
+esac
