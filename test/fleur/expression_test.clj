@@ -52,9 +52,23 @@
     (is (= {:class "File" :path "resources/Hello.java"}
            (expr/evaluate "$(inputs.src)" ctx))))
 
-  (testing "missing fields evaluate to nil"
-    (is (nil? (expr/evaluate "$(inputs.nope)" ctx)))
-    (is (nil? (expr/evaluate "$(inputs.src.nope)" ctx)))))
+  (testing "missing fields, fields of non-objects and unknown roots are errors (cwltool)"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"does not contain key 'nope'"
+                          (expr/evaluate "$(inputs.nope)" ctx)))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"does not contain key 'nope'"
+                          (expr/evaluate "$(inputs.src.nope)" ctx)))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"null is not defined"
+                          (expr/evaluate "$(null.something)" ctx)))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot access field 'length'"
+                          (expr/evaluate "$(inputs.n.length)" (assoc-in ctx [:inputs :n] 0))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"out of range"
+                          (expr/evaluate "$(inputs.xs[3])" (assoc-in ctx [:inputs :xs] [1])))))
+  (testing "bare null, absent self, and length of an array"
+    (is (nil? (expr/evaluate "$(null)" ctx)))
+    (is (nil? (expr/evaluate "$(self)" (dissoc ctx :self))))
+    (is (= 2 (expr/evaluate "$(inputs.xs.length)" (assoc-in ctx [:inputs :xs] [1 2])))))
+  (testing "with JavaScript, a missing field is undefined (null)"
+    (is (nil? (expr/evaluate "$(inputs.nope)" ctx {:js? true})))))
 
 (deftest interpolation-test
   (testing "expression embedded in text is stringified and concatenated"

@@ -48,7 +48,13 @@
    :task        ".task.edn"
    :outputs     ".outputs.edn"
    :outdir      "out"
-   :tmpdir      "tmp"})
+   :tmpdir      "tmp"
+   ;; inputs staged under a new name / with secondaryFiles beside them
+   ;; (fleur.staging/stage-renamed-inputs!)
+   :inputs      "in"
+   ;; InitialWorkDir entries with an absolute entryname (mounted there in the
+   ;; container)
+   :iwd         "iwd"})
 
 (defn task-dir
   "The work directory for a task `hash` under `workdir`: `<workdir>/<hh>/<rest>`.

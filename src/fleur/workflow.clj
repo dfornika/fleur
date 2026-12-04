@@ -19,7 +19,8 @@
             [fleur.log :as log]
             [fleur.preprocess :as pre]
             [fleur.process :as process]
-            [fleur.staging :as stg]))
+            [fleur.staging :as stg]
+            [fleur.validate :as validate]))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Normalization: CWL allows map (id -> spec) and list ({:id ...}) forms
@@ -274,6 +275,13 @@
                                       {:js? js?})
                        (get base inp-id))])))
 
+(defn- restrict-job
+  "The part of a step job that `tool` declares as inputs: step inputs that the
+   run process does not declare are only visible to `valueFrom`/`when` (CWL;
+   cwltool drops them from the process's input object)."
+  [tool job]
+  (select-keys job (keys (id-map (:inputs tool)))))
+
 (defn- run-ref->path
   "Resolve a step `run` string reference to a filesystem path: strip a `file:`
    URI scheme (cwljava resolves `run` to `file://` URIs), and resolve relative
@@ -441,7 +449,8 @@
                            (engine/check-cancelled! run)
                            (let [job (apply-value-from in-specs node js?)
                                  out (if (passes-when? when-expr job js?)
-                                       (:boundOutputs (process/run tool job (assoc opts :task-path (conj path i))))
+                                       (:boundOutputs (process/run tool (restrict-job tool job)
+                                                                   (assoc opts :task-path (conj path i))))
                                        (skipped-outputs out-ids))]
                              (log/scatter-progress! {:step step :path key :done (swap! done inc) :n n})
                              out))))
@@ -491,7 +500,7 @@
                          [(skipped-outputs (:out step)) nil]
 
                          :else
-                         [(:boundOutputs (process/run tool job step-opts)) nil])]
+                         [(:boundOutputs (process/run tool (restrict-job tool job) step-opts)) nil])]
     (if skipped?
       (log/step-skipped! {:step step-name :path key})
       (log/step-done! (cond-> {:step step-name :path key :run-msecs (log/msecs-since t0)}
@@ -539,6 +548,10 @@
                               (update env (name iid) #(clt/param-secondary-files workflow spec %)))
                             env
                             inputs)))
+        _ (validate/validate-inputs!
+           (assoc workflow :inputs (into {} (map (fn [[iid spec]] [iid (assoc spec :value (get env0 (name iid)))])
+                                                 inputs)))
+           {:js? (clt/inline-javascript? workflow)})
         js? (clt/inline-javascript? workflow)
         ;; A step's job is assembled from the workflow document (step-input
         ;; `default`/`valueFrom`) and upstream outputs (already absolute), never

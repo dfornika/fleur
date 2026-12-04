@@ -11,7 +11,11 @@ any_input_param
 any_input_param_graph_no_default
 any_input_param_graph_no_default_hashmain
 any_outputSource_compatibility
+any_without_defaults_specified_fails
+any_without_defaults_unspecified_fails
 booleanflags_cl_noinputbinding
+capture_dirs
+capture_files
 capture_files_and_dirs
 cat_synthetic_file
 cl_basic_generation
@@ -31,6 +35,8 @@ clt_optional_union_input_file_or_files_with_many_files_provided
 clt_optional_union_input_file_or_files_with_nothing_provided
 clt_optional_union_input_file_or_files_with_single_file_provided
 colon_in_output_path
+colon_in_paths
+command_input_file_expression
 command_output_file_expression
 cond-with-defaults-1
 cond-with-defaults-2
@@ -64,6 +70,7 @@ directory_input_param_ref
 directory_literal_with_literal_file_in_subdir_nostdin
 directory_literal_with_literal_file_nostdin
 directory_output
+directory_secondaryfiles
 docker_entrypoint
 docker_json_output_location
 docker_json_output_path
@@ -85,7 +92,9 @@ envvar_req
 escaping_expression_no_extra_quotes
 expr_reference_self_noinput
 expression_any
+expression_any_nodefaultany
 expression_any_null
+expression_any_null_nodefaultany
 expression_any_nullstring_nodefaultany
 expression_any_string
 expression_outputEval
@@ -133,6 +142,15 @@ input_dir_inputbinding
 input_dir_recurs_copy_writable
 input_file_literal
 input_records_file_entry_with_format
+input_records_file_entry_with_format_and_bad_entry_array_file_format
+input_records_file_entry_with_format_and_bad_entry_file_format
+input_records_file_entry_with_format_and_bad_regular_input_file_format
+invalid_syntax_mixed_v12_workflow
+invalid_syntax_v10_uses_v12_tool
+invalid_syntax_v10_uses_v12_workflow
+invalid_syntax_v11_uses_v12_tool
+invalid_syntax_v11_uses_v12_workflow
+iwd-container-entryname1
 iwd-container-entryname2
 iwd-container-entryname3
 iwd-container-entryname4
@@ -151,10 +169,13 @@ iwd-passthrough3
 iwd-passthrough4
 iwd-subdir
 iwdr_dir_literal_real_file
+job_input_secondary_subdirs
+job_input_subdir_primary_and_secondary_subdirs
 js-input-record
 json_output_location_relative
 json_output_path_relative
 legal_symlink
+length_for_non_array
 listing_default_none
 listing_loadListing_deep
 listing_loadListing_none
@@ -168,6 +189,8 @@ metadata
 mixed_version_v10_wf
 mixed_version_v11_wf
 mixed_version_v12_wf
+modify_directory_content
+modify_file_content
 multiple-input-feature-requirement
 multiple_glob_expr_list
 nameroot_nameext_generated
@@ -198,6 +221,7 @@ param_notnull_expr
 paramref_arguments_inputs
 paramref_arguments_runtime
 paramref_arguments_self
+params_broken_null
 pass_through_required_fail
 pass_through_required_fail_nojs
 pass_through_required_false_when
@@ -241,6 +265,7 @@ simple_simple_scatter
 stage_file_array
 stage_file_array_basename
 stage_file_array_entryname_overrides
+staging-basename
 stderr_redirect
 stderr_redirect_mediumcut
 stderr_redirect_shortcut
@@ -274,6 +299,7 @@ timelimit_basic_wf
 timelimit_expressiontool
 timelimit_from_expression
 timelimit_from_expression_wf
+timelimit_invalid
 timelimit_invalid_wf
 timelimit_zero_unlimited
 timelimit_zero_unlimited_wf
@@ -311,6 +337,7 @@ wf_scatter_twoparam_dotproduct_valuefrom
 wf_scatter_twoparam_flat_crossproduct_valuefrom
 wf_scatter_twoparam_nested_crossproduct_valuefrom
 wf_simple
+wf_step_access_undeclared_param
 wf_step_connect_undeclared_param
 wf_two_inputfiles_namecollision
 wf_wc_expressiontool

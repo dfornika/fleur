@@ -2,11 +2,13 @@
   "Run a CWL process, dispatching on its `class`. This is the uniform entry
    point over the process types Fleur supports (CommandLineTool, ExpressionTool,
    and Workflow); workflow steps also run through here."
-  (:require [fleur.command-line-tool :as clt]
+  (:require [clojure.string :as str]
+            [fleur.command-line-tool :as clt]
             [fleur.engine :as engine]
             [fleur.expression-tool :as et]
             [fleur.preprocess :as pre]
-            [fleur.staging :as stg]))
+            [fleur.staging :as stg]
+            [fleur.validate :as validate]))
 
 (defn req->class-map
   "Normalize a requirements/hints collection (list-of-maps or map-by-class) into
@@ -66,7 +68,8 @@
    end-to-end entry point for running a CWL document from disk."
   ([f provided-inputs] (run-file f provided-inputs {}))
   ([f provided-inputs opts]
-   (let [doc (pre/preprocess-file f (select-keys opts [:backend :basedir]))]
+   (let [_ (validate/check-versions! (first (str/split (str f) #"#" 2)))
+         doc (pre/preprocess-file f (select-keys opts [:backend :basedir]))]
      (run doc
           ;; job File formats may use the document's $namespaces prefixes
           (stg/expand-formats provided-inputs (:fleur/namespaces doc))
