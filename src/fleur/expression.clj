@@ -106,6 +106,7 @@
   (cond
     (nil? node)        nil
     (integer? key)     (when (sequential? node) (nth (vec node) key nil))
+    (and (= "length" key) (sequential? node)) (count node)
     (map? node)        (let [k (if (keyword? key) key (keyword key))]
                          (if (contains? node k) (get node k) (get node key)))
     :else              nil))
@@ -163,18 +164,28 @@
 
 (defn eval-js
   "Evaluate a CWL JavaScript expression `body` against `context`. When
-   `function-body?` (the `${...}` form) the body is wrapped and invoked."
+   `function-body?` (the `${...}` form) the body is wrapped and invoked;
+   otherwise (`$(...)`) it is evaluated as a parenthesized expression, so an
+   object literal like `$({'a': 1})` is not mistaken for a block. Strings under
+   the context key `:fleur/expression-lib` (InlineJavascriptRequirement's
+   `expressionLib`) are evaluated first in the same scope. Qualified-keyword
+   context keys are not exposed to JavaScript."
   [context body function-body?]
   (let [ctx (Context/enter)]
     (try
       (.setOptimizationLevel ctx -1)    ; interpreter mode: portable, no bytecode
       (.setLanguageVersion ctx Context/VERSION_ES6)
       (let [scope (.initStandardObjects ctx)]
-        (doseq [[k v] context]
+        (doseq [[k v] context
+                :when (not (qualified-keyword? k))]
           (ScriptableObject/putProperty scope (name k) (clj->js ctx scope v)))
+        ;; InlineJavascriptRequirement.expressionLib: definitions evaluated in
+        ;; the same scope before the expression itself.
+        (doseq [[i lib] (map-indexed vector (:fleur/expression-lib context))]
+          (.evaluateString ctx scope (str lib) (str "expressionLib#" i) 1 nil))
         (let [src (if function-body?
-                    (str "(function() {" body "})();")
-                    body)]
+                    (str "(function() {" body "\n})();")
+                    (str "(" body "\n)"))]
           (js->clj (.evaluateString ctx scope src "cwl-expression" 1 nil))))
       (catch org.mozilla.javascript.RhinoException e
         (throw (ex-info (str "Error evaluating CWL expression: " (.getMessage e))
