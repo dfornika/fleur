@@ -148,6 +148,22 @@
         (is (= 3 (get-in summary [:data :cached])))
         (is (str/includes? (force (:msg_ summary)) "0 tasks executed, 3 cached"))))))
 
+(deftest scatter-reorder-resume-test
+  (testing "scatter jobs are found by cache key, not position: a reordered and
+            extended scatter input re-runs only the new element"
+    (let [w (tmp-dir)
+          wf {:class "Workflow"
+              :requirements [{:class "ScatterFeatureRequirement"}]
+              :inputs {:xs {:type {:type "array" :items "string"}}}
+              :outputs {:os {:type {:type "array" :items "File"} :outputSource "s/o"}}
+              :steps {:s {:in {:msg {:source "xs"}} :out [:o] :scatter "msg" :run echo-tool}}}]
+      (run wf {:xs ["a" "b" "c"]} {:workdir w})
+      (is (= {:executed 3 :cached 0} (tasks w)))
+      (let [r (run wf {:xs ["c" "a" "d" "b"]} {:workdir w :resume true})]
+        (is (= {:executed 1 :cached 3} (tasks w)))
+        (is (= ["c" "a" "d" "b"]
+               (map #(str/trim (slurp (:path %))) (get-in r [:boundOutputs :os]))))))))
+
 (deftest deep-hashing-test
   (let [w (tmp-dir)
         d (tmp-dir)
@@ -265,3 +281,26 @@
   (is (= ["--resume=brave_curie" "deps.edn"] (main/normalize-resume-args ["--resume" "brave_curie" "deps.edn"])))
   (is (= ["--resume=" "deps.edn"] (main/normalize-resume-args ["--resume" "deps.edn"])))
   (is (= ["x.cwl" "--resume="] (main/normalize-resume-args ["x.cwl" "--resume"]))))
+
+(deftest run-file-resume-test
+  (testing "a preprocessed document (cwljava: random blank-node ids for inline
+            step `run`s) still hashes the same on every load"
+    (let [d (tmp-dir)
+          w (tmp-dir)
+          doc (tmp-file d "wf.cwl" (str "cwlVersion: v1.2\n"
+                                        "class: Workflow\n"
+                                        "inputs: {x: string}\n"
+                                        "outputs: {o: {type: File, outputSource: s/o}}\n"
+                                        "steps:\n"
+                                        "  s:\n"
+                                        "    in: {msg: x}\n"
+                                        "    out: [o]\n"
+                                        "    run:\n"
+                                        "      class: CommandLineTool\n"
+                                        "      baseCommand: echo\n"
+                                        "      inputs: {msg: {type: string, inputBinding: {}}}\n"
+                                        "      stdout: o.txt\n"
+                                        "      outputs: {o: {type: File, outputBinding: {glob: o.txt}}}\n"))]
+      (process/run-file doc {:x "hi"} {:workdir w})
+      (process/run-file doc {:x "hi"} {:workdir w :resume true})
+      (is (= {:executed 0 :cached 1} (tasks w))))))

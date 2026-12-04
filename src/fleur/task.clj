@@ -115,6 +115,22 @@
 (defn- input-values [tool]
   (into {} (map (fn [[k input]] [k (:value input)]) (:inputs tool))))
 
+(def ^:private blank-node-id
+  ;; schema-salad (cwljava) names anonymous objects, e.g. an inline step `run`,
+  ;; `_:<random uuid>`: different on every load.
+  #"_:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+(defn strip-blank-node-ids
+  "Replace the random UUIDs of schema-salad blank-node identifiers (`_:<uuid>`)
+   anywhere in `v` by `_:`, so the same document hashes the same on every load."
+  [v]
+  (cond
+    (string? v)     (str/replace v blank-node-id "_:")
+    (map? v)        (into (empty v) (map (fn [[k x]] [(strip-blank-node-ids k) (strip-blank-node-ids x)]) v))
+    (set? v)        (set (map strip-blank-node-ids v))
+    (sequential? v) (mapv strip-blank-node-ids v)
+    :else           v))
+
 (defn cache-key
   "Deterministic content hash of a prepared `tool` invocation *before* it is
    built: the tool document without input values, the input values with File
@@ -123,8 +139,10 @@
    uses the fuller `resolved-key`."
   ([tool image] (cache-key tool image :standard))
   ([tool image mode]
-   (let [doc (update tool :inputs
-                     (fn [inputs] (into {} (map (fn [[k i]] [k (dissoc i :value)]) inputs))))]
+   (let [doc (-> tool
+                 (update :inputs
+                         (fn [inputs] (into {} (map (fn [[k i]] [k (dissoc i :value)]) inputs))))
+                 strip-blank-node-ids)]
      (sha256-hex (pr-str (canonical {:tool doc
                                      :inputs (file-identity (input-values tool) mode)
                                      :image image}))))))
@@ -191,6 +209,7 @@
     (sha256-hex
      (pr-str
       (canonical
+       (strip-blank-node-ids
        (norm {:format cache/format-version
               :mode mode
               :input-key input-key
@@ -203,7 +222,7 @@
                                  (select-keys [:engine :image :outdir :tmpdir :workdir
                                                :mounts :user :network? :env]))
               :staged (staged-identity host-out mode norm)
-              :success-codes (:success-codes task)}))))))
+              :success-codes (:success-codes task)})))))))
 
 (defn task-hash
   "The work-dir hash (32 hex chars): `cache-key` mixed with the run's
