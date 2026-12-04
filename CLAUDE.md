@@ -29,6 +29,9 @@ The codebase is organized into these namespaces:
   processes `InitialWorkDirRequirement`, and completes the final output object
   (`finalize-output`: `file://` location, `size`, `sha1$` checksum, deep
   Directory listing).
+- `fleur.validate`: input/output type checks with readable errors, File
+  `format` checks, requirement value checks and cwlVersion feature checks
+  (see "Validation" under Runtime notes).
 - `fleur.types`: Helpers over CWL type definitions (primitive names, DSL
   strings, schema maps, unions, `SchemaDefRequirement` named types): `kind`,
   `matches?`, `select-member`, `record-fields`, ... Code should use these
@@ -249,7 +252,7 @@ Test files live in `test/`: `fleur.command-line-tool-test`,
 `fleur.expression-test`, `fleur.expression-tool-test`, `fleur.preprocess-test`,
 `fleur.process-test`, `fleur.workflow-test`, `fleur.runtime-test`,
 `fleur.staging-test`, `fleur.docker-test`, `fleur.cwljava-test`,
-`fleur.pipeline-test`, `fleur.log-test`, `fleur.workdir-test`, `fleur.executor-test`
+`fleur.pipeline-test`, `fleur.log-test`, `fleur.validate-test`, `fleur.workdir-test`, `fleur.executor-test`
 (local executor: admission, clamping, cancel, time limit), `fleur.task-test`
 (hashing, work-dir layout, failure report, outdir publishing), `fleur.cache-test`
 (`--resume`: hits/misses, partial workflow resume, scatter reorder, deep
@@ -456,10 +459,34 @@ This is the algorithm `build-command-line` implements (a port of cwltool's
   stdout/stderr stream straight to files (shell redirection in `.command.run`);
   ToolTimeLimit (numeric/expression `timelimit`); `ShellCommandRequirement`;
   `InlineJavascriptRequirement.expressionLib`.
-- **Not yet done**: absolute IWD entrynames under Docker; staging inputs
-  under their declared `basename` (and secondaryFiles next to them); output
-  type validation; symlink-vs-copy policy tuning; task caching / `--resume`
-  (Phase 1c).
+- **Validation** (`fleur.validate`): before anything runs, the bound inputs
+  of every CommandLineTool/ExpressionTool/Workflow are checked against their
+  declared types (messages name the parameter path, expected type and value,
+  e.g. `input rec.f2[1]: expected File, got Directory /x`) and File `format`s
+  (incl. record fields/array items; lenient when the file has no format or
+  the document loads `$schemas` ontologies); CommandLineTool outputs are
+  type-checked after collection (ExpressionTool outputs are not, as in
+  cwltool); `ToolTimeLimit.timelimit` must be non-negative; `run-file` rejects
+  v1.2/v1.1 features in documents declaring an older `cwlVersion`
+  (`check-versions!`, recursing into `run:` refs). Errors carry
+  `{:fleur/error :validation}`.
+- **Parameter references are strict** (cwltool): an unknown root, a missing
+  field, a field of null/a non-object, or an out-of-range index is an error;
+  under InlineJavascriptRequirement expressions go to JavaScript, where a
+  missing field is `undefined`. Workflow steps pass the run process only its
+  declared inputs (other step inputs are visible to `valueFrom`/`when` only).
+- **Staging**: an explicit File/Directory `basename` is kept by
+  `resolve-file`. An input that is renamed, or whose secondaryFiles are not
+  siblings named by their basenames, is staged (`stage-renamed-inputs!`) as
+  symlinks under `<task>/in/<n>/` with its secondaryFiles beside it; other
+  inputs are used in place. Under Docker, inputs are mounted by basename.
+- **InplaceUpdateRequirement**: `writable` IWD entries are symlinked to the
+  original instead of copied (under Docker the original is also bind-mounted
+  read-write at its own path). Absolute IWD entrynames are allowed only when
+  DockerRequirement is a requirement: staged under `<task>/iwd/` and mounted
+  at that path. Docker mounts use `--mount type=bind,...` (paths with `:`).
+- **Not yet done**: symlink-vs-copy policy tuning; ontology reasoning for
+  `format` (subclass/equivalent).
 - Preprocessing (`$import`/`$include`, `$graph`, identifier and type-name
   resolution) is defined by schema-salad. `fleur.preprocess` provides a
   backend-swappable API: the native `:clojure` backend currently does type-DSL
