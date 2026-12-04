@@ -8,7 +8,11 @@
 
      {:executor   <fleur.executor/Executor>  ; local by default, shut down at the end
       :workdir    \"/abs/work\"                ; task work directories live here
-      :session-id \"uuid\"                     ; part of every task hash
+      :session-id \"uuid\"                     ; part of every task hash; = run id
+      :run-name   \"brave_curie\"              ; generated name (fleur.history)
+      :cache-mode :standard|:deep              ; input file identity for cache keys
+      :resume-from nil|{:run-id :name}         ; the run whose tasks may be reused
+      :stats      (atom {:executed n :cached m})
       :inflight   (atom #{task-id ...})        ; tasks submitted and not finished
       :failure    (atom nil|Throwable)         ; the run's first (root) failure
       :cancelled? (atom false)}                ; set on failure: start nothing new
@@ -24,8 +28,11 @@
    directory can be cleaned without breaking the results."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [fleur.cache :as cache]
             [fleur.executor :as ex]
             [fleur.executor.local :as local]
+            [fleur.history :as hist]
+            [fleur.log :as log]
             [fleur.staging :as stg]
             [fleur.workdir :as wd])
   (:import [java.io File]
@@ -232,6 +239,45 @@
     (walk outputs)))
 
 ;;; ---------------------------------------------------------------------------
+;;; Run history, resume, task counts
+;;; ---------------------------------------------------------------------------
+
+(defn count-task!
+  "Count a finished task of kind `k` (`:executed` or `:cached`) for the run
+   summary."
+  [run k]
+  (when-let [stats (:stats run)]
+    (swap! stats update k (fnil inc 0))))
+
+(defn cache-mode
+  "The run's cache mode from `opts` `:cache`: `:standard` (default; input files
+   identified by path + size + mtime) or `:deep` (by content)."
+  [opts]
+  (let [m (some-> (:cache opts) name keyword)]
+    (cond
+      (nil? m) :standard
+      (cache/cache-modes m) m
+      :else (throw (ex-info (str "unknown cache mode " (pr-str (:cache opts))
+                                 " (expected standard or deep)")
+                            {:cache (:cache opts)})))))
+
+(defn- resolve-resume
+  "The run record to resume from for `opts` `:resume` (true = the last run in
+   `workdir`; a string = a run name or session id), or nil."
+  [workdir opts session-id]
+  (let [r (:resume opts)]
+    (when (and r (not= r false))
+      (let [ref (if (and (string? r) (str/blank? r)) true r)]
+        (or (hist/find-run workdir ref session-id)
+            (if (true? ref)
+              (do (log/cache-warning! {:message (str "--resume: no previous run in " workdir
+                                                     "; running everything")})
+                  nil)
+              (throw (ex-info (str "--resume: no run named or with session id " (pr-str ref)
+                                   " in " workdir)
+                              {:resume ref :workdir workdir}))))))))
+
+;;; ---------------------------------------------------------------------------
 ;;; with-run
 ;;; ---------------------------------------------------------------------------
 
@@ -243,26 +289,65 @@
      `:max-cores`/`:max-ram`, default the machine) that it shuts down at the end;
    - uses the work directory from `resolve-workdir` (`:workdir`, else
      `$FLEUR_WORKDIR`, else a temp dir) and a fresh `:session-id` (unless
-     given);
+     given), which is also the run id;
+   - records the run in the work dir's history (`fleur.history`: a generated
+     name, start/end, status, `:document`/`:command-line` from opts, task
+     counts) and logs a summary at the end;
+   - with `:resume` (true = the last run in the work dir, or a run name /
+     session id) reuses that run's successful tasks whose cache keys match
+     (see `fleur.task/run`, `fleur.cache`); `:cache` `:deep` hashes input file
+     contents instead of path + size + mtime;
    - when `:outdir` is set, publishes the result's `:boundOutputs` into it (see
      `publish-outputs`)."
   [opts f]
   (if (run-context opts)
     (f opts)
-    (let [owned? (nil? (:executor opts))
+    (let [mode (cache-mode opts)
+          owned? (nil? (:executor opts))
+          workdir (resolve-workdir opts)
+          session-id (str (or (:session-id opts) (UUID/randomUUID)))
+          resume-from (resolve-resume workdir opts session-id)
+          _ (when (and resume-from (:cache-mode resume-from) (not= mode (:cache-mode resume-from)))
+              (log/cache-warning! {:message (str "resuming " (:name resume-from) " which used --cache="
+                                                 (name (:cache-mode resume-from)) ", now --cache="
+                                                 (name mode) ": no task will match")}))
+          rec (hist/start-run! workdir (cond-> {:run-id session-id :cache-mode mode}
+                                         (:document opts)     (assoc :document (str (:document opts)))
+                                         (:command-line opts) (assoc :command-line (vec (:command-line opts)))
+                                         resume-from (assoc :resumed-from (select-keys resume-from [:run-id :name]))))
           executor (or (:executor opts)
                        (local/make-executor (select-keys opts [:max-cores :max-ram])))
-          workdir (resolve-workdir opts)
           run {:executor executor
                :workdir workdir
-               :session-id (or (:session-id opts) (str (UUID/randomUUID)))
+               :session-id session-id
+               :run-name (:name rec)
+               :cache-mode mode
+               :resume-from (when resume-from (select-keys resume-from [:run-id :name]))
+               :stats (atom {:executed 0 :cached 0})
                :inflight (atom #{})
                :failure (atom nil)
-               :cancelled? (atom false)}]
+               :cancelled? (atom false)}
+          t0 (System/nanoTime)
+          finish! (fn [status err]
+                    (let [tasks @(:stats run)]
+                      (try (hist/finish-run! workdir rec status
+                                             (cond-> {:tasks tasks}
+                                               err (assoc :error (str (.getMessage ^Throwable err)))))
+                           (catch Exception _ nil))
+                      (log/run-summary! {:name (:name rec) :run-id session-id :status status
+                                         :executed (:executed tasks) :cached (:cached tasks)
+                                         :run-msecs (quot (- (System/nanoTime) t0) 1000000)})))]
+      (log/run-start! {:name (:name rec) :run-id session-id :workdir workdir
+                       :resumed-from (:resume-from run) :cache-mode mode})
       (try
-        (let [result (f (assoc opts ::run run))]
-          (if (and (:outdir opts) (map? result) (contains? result :boundOutputs))
-            (update result :boundOutputs publish-outputs (:outdir opts) workdir)
-            result))
+        (let [result (f (assoc opts ::run run))
+              result (if (and (:outdir opts) (map? result) (contains? result :boundOutputs))
+                       (update result :boundOutputs publish-outputs (:outdir opts) workdir)
+                       result)]
+          (finish! :succeeded nil)
+          result)
+        (catch Throwable e
+          (finish! :failed e)
+          (throw e))
         (finally
           (when owned? (ex/shutdown! executor)))))))

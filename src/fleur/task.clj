@@ -13,7 +13,8 @@
 
      {:id         \"<hash>\"              ; = :hash, the executor's task id
       :hash       \"<32 hex>\"            ; work dir hash (see below)
-      :cache-key  \"<64 hex>\"            ; content hash: tool doc + inputs + image
+      :input-key  \"<64 hex>\"            ; tool doc + input identities + image
+      :cache-key  \"<64 hex>\"            ; full resolved key (see below; --resume)
       :label      \"step/scatter-index\"  ; human label (task path or baseCommand)
       :path       [\"step\" 0]             ; position in the workflow (task path)
       :dir        \"/abs/work/ab/cdef…\"  ; the task work directory
@@ -29,15 +30,22 @@
       :inputs     {input-id value}        ; resolved input values
       :staged     [\"names\" …]}           ; entries staged into out/ before running
 
-   Hashing: `:cache-key` is a deterministic SHA-256 over the canonical task
-   inputs — the tool document (minus input values), the input values with File
-   identity (path + size + mtime), and the container image. The work-dir
-   `:hash` additionally mixes in the run's session id and the task path (step
-   path + scatter index), so concurrent runs and identical scatter jobs never
-   share a directory. `--resume` (Phase 1c) can reuse a directory by replaying
-   the previous session id, or look tasks up by `:cache-key`."
+   Hashing: `:input-key` (`cache-key`) is a deterministic SHA-256 over the
+   canonical task inputs before building — the tool document (minus input
+   values), the input values with File identity (path + size + mtime, or content
+   with `--cache=deep`), and the container image. The work-dir `:hash` mixes it
+   with the run's session id and the task path (step path + scatter index), so
+   concurrent runs and identical scatter jobs never share a directory.
+
+   `:cache-key` (`resolved-key`) is the key `--resume` looks tasks up by
+   (`fleur.cache`): the input key plus everything resolved while building — the
+   argv, env, stdin identity/stdout/stderr, the container spec, the content
+   staged into `out/` (InitialWorkDir), the success codes, the cache mode and
+   the cache format version — with the task's own work-dir path normalized away,
+   so the same task in a new run gets the same key."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [fleur.cache :as cache]
             [fleur.command-line-tool :as clt]
             [fleur.container :as container]
             [fleur.docker :as docker]
@@ -69,23 +77,36 @@
     (keyword? v)    (key-str v)
     :else           v))
 
+(defn- strip-file-uri [p]
+  (str/replace-first (str p) #"^file://" ""))
+
 (defn file-identity
-  "Replace each File/Directory in `v` by its identity for hashing: path,
-   basename, size and modification time (plus literal `contents`, and the
-   identity of its secondaryFiles/listing). Contents are not hashed."
-  [v]
-  (cond
-    (stg/file-object? v)
-    (let [p (or (:path v) (:location v))
-          f (when p (io/file (str/replace-first (str p) #"^file://" "")))]
-      (cond-> {:class (:class v) :path p :basename (:basename v)}
-        (and f (.exists f))   (assoc :size (.length f) :mtime (.lastModified f))
-        (contains? v :contents) (assoc :contents (:contents v))
-        (:secondaryFiles v)   (assoc :secondaryFiles (mapv file-identity (:secondaryFiles v)))
-        (:listing v)          (assoc :listing (mapv file-identity (:listing v)))))
-    (map? v)        (into {} (map (fn [[k x]] [k (file-identity x)]) v))
-    (sequential? v) (mapv file-identity v)
-    :else           v))
+  "Replace each File/Directory in `v` by its identity for hashing.
+
+   `:standard` mode (default): path, basename, size and modification time (a
+   Directory on disk also contributes its tree: relative path, size and mtime
+   of every descendant). `:deep` mode: basename and content — the SHA-256 of a
+   File, the content-hashed tree of a Directory — but not the path, so moved or
+   re-created files with identical contents still match. Either way literal
+   `contents` and the identities of secondaryFiles/listing are included."
+  ([v] (file-identity v :standard))
+  ([v mode]
+   (cond
+     (stg/file-object? v)
+     (let [p (or (:path v) (:location v))
+           f (when p (io/file (strip-file-uri p)))
+           deep? (= mode :deep)]
+       (cond-> {:class (:class v) :basename (:basename v)}
+         (not deep?)             (assoc :path p)
+         (and f (.isFile f) deep?)       (assoc :sha256 (cache/content-hash f))
+         (and f (.exists f) (not deep?)) (assoc :size (.length f) :mtime (.lastModified f))
+         (and f (.isDirectory f)) (assoc :tree (cache/tree-identity f mode))
+         (contains? v :contents) (assoc :contents (:contents v))
+         (:secondaryFiles v)     (assoc :secondaryFiles (mapv #(file-identity % mode) (:secondaryFiles v)))
+         (:listing v)            (assoc :listing (mapv #(file-identity % mode) (:listing v)))))
+     (map? v)        (into {} (map (fn [[k x]] [k (file-identity x mode)]) v))
+     (sequential? v) (mapv #(file-identity % mode) v)
+     :else           v)))
 
 (defn sha256-hex [^String s]
   (let [d (.digest (MessageDigest/getInstance "SHA-256") (.getBytes s "UTF-8"))]
@@ -94,15 +115,114 @@
 (defn- input-values [tool]
   (into {} (map (fn [[k input]] [k (:value input)]) (:inputs tool))))
 
+(def ^:private blank-node-id
+  ;; schema-salad (cwljava) names anonymous objects, e.g. an inline step `run`,
+  ;; `_:<random uuid>`: different on every load.
+  #"_:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+(defn strip-blank-node-ids
+  "Replace the random UUIDs of schema-salad blank-node identifiers (`_:<uuid>`)
+   anywhere in `v` by `_:`, so the same document hashes the same on every load."
+  [v]
+  (cond
+    (string? v)     (str/replace v blank-node-id "_:")
+    (map? v)        (into (empty v) (map (fn [[k x]] [(strip-blank-node-ids k) (strip-blank-node-ids x)]) v))
+    (set? v)        (set (map strip-blank-node-ids v))
+    (sequential? v) (mapv strip-blank-node-ids v)
+    :else           v))
+
 (defn cache-key
-  "Deterministic content hash of a prepared `tool` invocation: the tool document
-   without input values, the input values with File identity, and `image`."
-  [tool image]
-  (let [doc (update tool :inputs
-                    (fn [inputs] (into {} (map (fn [[k i]] [k (dissoc i :value)]) inputs))))]
-    (sha256-hex (pr-str (canonical {:tool doc
-                                    :inputs (file-identity (input-values tool))
-                                    :image image})))))
+  "Deterministic content hash of a prepared `tool` invocation *before* it is
+   built: the tool document without input values, the input values with File
+   identity (see `file-identity`; `mode` :standard or :deep), and `image`. This
+   is the task's `:input-key`, which seeds the work-dir hash; the cache lookup
+   uses the fuller `resolved-key`."
+  ([tool image] (cache-key tool image :standard))
+  ([tool image mode]
+   (let [doc (-> tool
+                 (update :inputs
+                         (fn [inputs] (into {} (map (fn [[k i]] [k (dissoc i :value)]) inputs))))
+                 strip-blank-node-ids)]
+     (sha256-hex (pr-str (canonical {:tool doc
+                                     :inputs (file-identity (input-values tool) mode)
+                                     :image image}))))))
+
+(def ^:private small-file-bytes
+  "Staged regular files up to this size are hashed by (normalized) content."
+  (* 8 1024 1024))
+
+(defn- path-token
+  "Deep-mode stand-in for an input path: its content identity."
+  [p]
+  (let [f (io/file p)]
+    (str "<in:" (subs (sha256-hex (pr-str (cond
+                                            (.isFile f) (cache/content-hash f)
+                                            (.isDirectory f) (canonical (cache/tree-identity f :deep))
+                                            :else p)))
+                      0 16) ">")))
+
+(defn- normalizer
+  "A fn rewriting every string inside a value so the key does not depend on
+   where this particular attempt runs: the task dir becomes `<task>` and, in
+   deep mode, each input File/Directory path becomes a token of its content."
+  [task-dir tool mode]
+  (let [paths (when (= mode :deep) (cache/output-paths (input-values tool)))
+        subst (->> (cons [task-dir "<task>"] (map (fn [p] [p (path-token p)]) paths))
+                   (filter (comp seq first))
+                   (sort-by (comp - count first)))
+        fix (fn [^String s] (reduce (fn [^String s [^String a ^String b]] (str/replace s a b)) s subst))]
+    (fn norm [v]
+      (cond
+        (string? v)     (fix v)
+        (map? v)        (into {} (map (fn [[k x]] [(norm k) (norm x)]) v))
+        (set? v)        (set (map norm v))
+        (sequential? v) (mapv norm v)
+        :else           v))))
+
+(defn- staged-identity
+  "Identity of what is staged in the task's `out/` before it runs
+   (InitialWorkDir entries, staged inputs): small regular files by their
+   normalized content, large ones by size (`:standard`) or content (`:deep`),
+   symlinks by target."
+  [host-out mode norm]
+  (norm (cache/tree-identity
+         host-out mode
+         (fn [^java.io.File f _]
+           (cond
+             (<= (.length f) small-file-bytes)
+             (sha256-hex (norm (String. (java.nio.file.Files/readAllBytes (.toPath f)) "ISO-8859-1")))
+             (= mode :deep) (cache/content-hash f)
+             :else          [(.length f)])))))
+
+(defn resolved-key
+  "The cache key of a built `task` (64 hex chars): everything that determines
+   its results — the cache format version and mode, the `input-key` (tool
+   document, input identities, image), the resolved argv, env, stdin (with
+   identity)/stdout/stderr, the container spec (image, mounts, user, network,
+   env, paths), the content staged into `out/` and the success codes. Paths of
+   the task's own work dir are normalized away so a new attempt in a new dir
+   gets the same key."
+  [task tool input-key mode]
+  (let [norm (normalizer (:dir task) tool mode)
+        host-out (wd/path (:dir task) :outdir)
+        stdin (:stdin task)]
+    (sha256-hex
+     (pr-str
+      (canonical
+       (strip-blank-node-ids
+       (norm {:format cache/format-version
+              :mode mode
+              :input-key input-key
+              :argv (:argv task)
+              :env (:env task)
+              :stdin (when stdin (file-identity {:class "File" :path stdin} mode))
+              :stdout (:stdout task)
+              :stderr (:stderr task)
+              :container (some-> (:container task)
+                                 (select-keys [:engine :image :outdir :tmpdir :workdir
+                                               :mounts :user :network? :env]))
+              :staged (staged-identity host-out mode norm)
+              :success-codes (:success-codes task)})))))))
 
 (defn task-hash
   "The work-dir hash (32 hex chars): `cache-key` mixed with the run's
@@ -154,8 +274,9 @@
         req (container/requirement tool)
         image (when req (docker/docker-image req))
         path (vec (:task-path opts))
-        ckey (cache-key tool image)
-        hash (task-hash ckey (:session-id run) path)
+        mode (or (:cache-mode run) :standard)
+        ikey (cache-key tool image mode)
+        hash (task-hash ikey (:session-id run) path)
         dir (wd/prepare-dir! (wd/task-dir (:workdir run) hash))
         host-out (wd/path dir :outdir)
         host-tmp (wd/path dir :tmpdir)
@@ -169,7 +290,8 @@
                  clt/load-input-listings)
         label (task-label tool path)
         ev (fn [v ctx] (when v (expr/evaluate v ctx {:js? js?})))
-        base {:id hash :hash hash :cache-key ckey :label label :path path :dir dir
+        keyed #(assoc % :cache-key (resolved-key % tool ikey mode))
+        base {:id hash :hash hash :input-key ikey :label label :path path :dir dir
               :success-codes (vec (or (seq (:successCodes tool)) [0]))
               :runtime runtime}]
     (if req
@@ -192,7 +314,8 @@
                         :name (str "fleur-" hash))
             _ (container/prepare! spec)
             argv (vec (:commandLine built))
-            task (assoc base
+            task (keyed
+                  (assoc base
                         :argv argv
                         :env env
                         ;; stdin is redirected into `docker run` from the host
@@ -203,7 +326,7 @@
                         :kill-argv (container/kill-argv spec)
                         :resources (resources tool c-ctx js?)
                         :inputs (input-values tool)
-                        :staged (vec (sort (.list (io/file host-out)))))
+                        :staged (vec (sort (.list (io/file host-out))))))
             cargv (container/wrap-argv spec argv)]
         (wd/write! task cargv)
         ;; cwl.output.json may name container paths: map them back to out/
@@ -218,7 +341,8 @@
             ctx (clt/evaluation-context tool runtime)
             built (clt/build-command-line tool ctx)
             env (merge (clt/cwl-env runtime) (clt/env-vars tool ctx js?))
-            task (assoc base
+            task (keyed
+                  (assoc base
                         :argv (vec (:commandLine built))
                         :env env
                         :stdin (some-> (ev (:stdin tool) ctx) as-path)
@@ -227,7 +351,7 @@
                         :container nil
                         :resources (resources tool ctx js?)
                         :inputs (input-values tool)
-                        :staged (vec (sort (.list (io/file host-out)))))]
+                        :staged (vec (sort (.list (io/file host-out))))))]
         (wd/write! task nil)
         {:task task :tool built :context ctx :container-argv nil}))))
 
@@ -280,6 +404,39 @@
         (ex/await-result fut))
       (finally (swap! inflight disj id)))))
 
+(defn- reuse
+  "The result of a cache hit: the freshly built (never executed) work dir is
+   removed and the tool is returned with the recorded outputs of the earlier
+   task in `(:dir rec)`."
+  [run tool task cmd rec]
+  (let [dir (:dir rec)
+        label (:label task)]
+    (wd/delete-dir! (:dir task))
+    (cache/index! (:workdir run) (:session-id run) (:cache-key task) dir)
+    (engine/count-task! run :cached)
+    (log/task-cached! {:step label :path (:path task) :cache-key (:cache-key task)
+                       :workdir dir :resumed-from (get-in run [:resume-from :name])})
+    (assoc tool
+           :commandLine cmd
+           :task (assoc task :dir dir :cached? true)
+           :executionResult {:exit (:exit rec)
+                             :out (or (wd/read-head (wd/path dir :stdout)) "")
+                             :err (or (wd/read-head (wd/path dir :stderr)) "")
+                             :workdir dir
+                             :run-msecs 0
+                             :cached? true}
+           :boundOutputs (:outputs rec))))
+
+(defn- record!
+  "Record a successful task's outputs for later `--resume` (never fails the
+   run: a recording error is only logged)."
+  [run task outputs exit]
+  (try
+    (cache/record! (:workdir run) (:session-id run) task outputs exit)
+    (catch Exception e
+      (log/cache-warning! {:step (:label task) :workdir (:dir task)
+                           :message (str "could not record task outputs: " (.getMessage e))}))))
+
 (defn run
   "Build and run a prepared CommandLineTool `tool` (see
    `fleur.command-line-tool/prepare`) as a task: submit it to the executor, wait,
@@ -287,10 +444,16 @@
    Throws (after logging `tool-failed!`) on a non-success exit or time-out, with
    the step, exit code, work dir and stderr tail in the message.
 
+   When the run resumes an earlier one (`:resume`, see `fleur.engine/with-run`)
+   and that run recorded a successful task with the same `:cache-key` whose
+   outputs are still intact, the task is not executed: its recorded outputs are
+   reused (`fleur.cache`). Every successful task is recorded for later resumes.
+
    Returns the tool with `:commandLine` (the full invocation, including any
    container prefix), `:task`, `:executionResult` (`{:exit :out :err :workdir
    :run-msecs}`, where :out/:err are the first MiB of the captured
-   `.command.out`/`.command.err`) and `:boundOutputs`."
+   `.command.out`/`.command.err`; `:cached? true` on a cache hit) and
+   `:boundOutputs`."
   [tool opts]
   (engine/with-run
     opts
@@ -299,29 +462,37 @@
             _ (engine/check-cancelled! run)
             {:keys [task tool context container-argv]} (build tool opts)
             label (:label task)
-            cmd (or container-argv (:argv task))
-            _ (log/command! {:step label :argv cmd})
-            _ (log/task-start! {:step label :path (:path task) :hash (:hash task)
-                                :workdir (:dir task) :resources (:resources task)})
-            result (execute! run task)
-            _ (log/task-done! {:step label :path (:path task) :exit (:exit result)
-                               :workdir (:dir task) :run-msecs (:run-msecs result)})
-            err (wd/read-head (wd/path (:dir task) :stderr))]
-        (when-not (success? task result)
-          (log/tool-failed! {:step label :exit (:exit result) :workdir (:dir task)
-                             :timed-out? (:timed-out? result)
-                             :stderr (wd/read-tail (stream-file task :stderr))})
-          (throw (ex-info (failure-message task result)
-                          {:exit (:exit result) :tool label :workdir (:dir task)
-                           :timed-out? (:timed-out? result)
-                           :stderr (wd/read-tail (stream-file task :stderr))})))
-        (when (seq err) (log/tool-stderr! {:step label :stderr err}))
-        (-> tool
-            (assoc :commandLine cmd
-                   :task task
-                   :executionResult {:exit (:exit result)
-                                     :out (or (wd/read-head (wd/path (:dir task) :stdout)) "")
-                                     :err (or err "")
-                                     :workdir (:dir task)
-                                     :run-msecs (:run-msecs result)})
-            (clt/bind-outputs context))))))
+            cmd (or container-argv (:argv task))]
+        (if-let [rec (some-> (:resume-from run)
+                             :run-id
+                             (as-> rid (cache/lookup (:workdir run) rid (:cache-key task))))]
+          (reuse run tool task cmd rec)
+          (let [_ (log/command! {:step label :argv cmd})
+                _ (log/task-start! {:step label :path (:path task) :hash (:hash task)
+                                    :cache-key (:cache-key task)
+                                    :workdir (:dir task) :resources (:resources task)})
+                result (execute! run task)
+                _ (log/task-done! {:step label :path (:path task) :exit (:exit result)
+                                   :workdir (:dir task) :run-msecs (:run-msecs result)})
+                err (wd/read-head (wd/path (:dir task) :stderr))]
+            (when-not (success? task result)
+              (log/tool-failed! {:step label :exit (:exit result) :workdir (:dir task)
+                                 :timed-out? (:timed-out? result)
+                                 :stderr (wd/read-tail (stream-file task :stderr))})
+              (throw (ex-info (failure-message task result)
+                              {:exit (:exit result) :tool label :workdir (:dir task)
+                               :timed-out? (:timed-out? result)
+                               :stderr (wd/read-tail (stream-file task :stderr))})))
+            (when (seq err) (log/tool-stderr! {:step label :stderr err}))
+            (let [bound (-> tool
+                            (assoc :commandLine cmd
+                                   :task task
+                                   :executionResult {:exit (:exit result)
+                                                     :out (or (wd/read-head (wd/path (:dir task) :stdout)) "")
+                                                     :err (or err "")
+                                                     :workdir (:dir task)
+                                                     :run-msecs (:run-msecs result)})
+                            (clt/bind-outputs context))]
+              (engine/count-task! run :executed)
+              (record! run task (:boundOutputs bound) (:exit result))
+              bound)))))))
