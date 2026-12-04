@@ -108,9 +108,12 @@
   (testing "a queued task can be cancelled without disturbing the running one"
     (let [exr (local/make-executor {:max-cores 1 :max-ram 1024})]
       (try
-        (let [running (sleeper 0.5)
+        (let [running (sleeper 1)
               queued (make-task ["sh" "-c" "echo ran > marker"])
               f1 (ex/submit! exr running)
+              ;; admission order between virtual threads isn't guaranteed:
+              ;; let the first task take the only core before queueing
+              _ (Thread/sleep 300)
               f2 (ex/submit! exr queued)]
           (ex/cancel! exr (:id queued))
           (is (thrown? CancellationException (ex/await-result f2)))
