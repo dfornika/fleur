@@ -2,10 +2,12 @@
   (:require [clojure.string :as str]
             [clojure.java.shell :as shell]
             [clojure.java.io :as io]
+            [clojure.data.json :as json]
             [fleur.expression :as expr]
             [fleur.log :as log]
             [fleur.runtime :as rt]
             [fleur.staging :as stg]
+            [fleur.types :as types]
             [fleur.docker :as docker]))
 
 (defn assoc-input-with-value
@@ -22,7 +24,7 @@
   "If a :default is provided, assoc is as the :value. Otherwise return
    the input unmodified"
   [input]
-  (if (:default input)
+  (if (contains? input :default)
     (assoc input :value (:default input))
     input))
 
@@ -46,55 +48,42 @@
   (sort-by input-sorter inputs))
 
 (defn input-type
-  "Return the CWL type of an input/parameter as a keyword, tolerating both
-   the plain-string form (\"File\") and the parsed keyword form (:File)."
+  "Return the CWL type kind of an input/parameter as a keyword (`:File`,
+   `:string`, `:array`, `:record`, `:union`, ...). Compound types (schema maps,
+   unions) are handled; nil when there is no type."
   [spec]
-  (let [t (:type spec)]
-    (cond
-      (keyword? t) t
-      (string? t)  (keyword t)
-      :else        nil)))
+  (some-> (types/kind (:type spec)) keyword))
 
-(defn- file-or-dir-path
-  "Reduce a File/Directory value to its :path, passing other values through."
+(defn format-number
+  "Render a number for the command line. Floating-point values never use
+   scientific notation (CWL: very small/large floats are written out as
+   decimals), and integral doubles drop the trailing `.0`."
+  [n]
+  (if (or (instance? Double n) (instance? Float n) (instance? BigDecimal n))
+    (let [d (double n)]
+      (if (or (Double/isNaN d) (Double/isInfinite d))
+        (str d)
+        (.toPlainString (.stripTrailingZeros (BigDecimal/valueOf d)))))
+    (str n)))
+
+(defn- tostr
+  "Represent a single value as a command-line string: Files/Directories by
+   their `path`, numbers without scientific notation."
   [v]
-  (if (map? v) (:path v) v))
+  (cond
+    (and (map? v) (#{"File" "Directory"} (some-> (:class v) name)))
+    (str (or (:path v) (stg/location->path (:location v))))
+    (number? v) (format-number v)
+    :else       (str v)))
 
-(defn binding-tokens
-  "Produce the list of command-line tokens for a single value, following the
-   CWL type-to-argument and CommandLineBinding rules (prefix, separate,
-   itemSeparator). Returns a (possibly empty) vector of string tokens."
-  [type-kw binding value]
-  (let [prefix (:prefix binding)
-        separate (get binding :separate true)
-        item-sep (:itemSeparator binding)
-        emit (fn [s]
-               (cond
-                 (nil? prefix) [s]
-                 separate      [prefix s]
-                 :else         [(str prefix s)]))]
-    (cond
-      ;; null: add nothing
-      (nil? value) []
-
-      ;; boolean: if true add the prefix, if false add nothing
-      (= type-kw :boolean)
-      (if value (if prefix [prefix] []) [])
-
-      ;; File / Directory: use the path
-      (contains? #{:File :Directory} type-kw)
-      (emit (str (file-or-dir-path value)))
-
-      ;; array: join with itemSeparator, or add prefix then each element
-      (sequential? value)
-      (let [elems (map (comp str file-or-dir-path) value)]
-        (cond
-          (empty? elems) []
-          item-sep       (emit (str/join item-sep elems))
-          :else          (into (if prefix [prefix] []) elems)))
-
-      ;; string / number / everything else
-      :else (emit (str value)))))
+(defn shell-quote
+  "Quote `s` for a POSIX shell, like Python's `shlex.quote`: safe strings are
+   left as they are, anything else is wrapped in single quotes."
+  [s]
+  (cond
+    (= "" s) "''"
+    (re-matches #"[\w@%+=:,./-]+" s) s
+    :else (str "'" (str/replace s "'" "'\"'\"'") "'")))
 
 (defn inline-javascript?
   "True if the tool enables InlineJavascriptRequirement via requirements or
@@ -141,8 +130,10 @@
    `:inputs` maps each input id to its current value; `:runtime` carries
    runtime.* values (outdir, tmpdir, cores, ram, ...)."
   [tool runtime]
-  {:inputs (into {} (map (fn [[k input]] [k (:value input)]) (:inputs tool)))
-   :runtime (or runtime {})})
+  (let [lib (:expressionLib (requirement tool "InlineJavascriptRequirement"))]
+    (cond-> {:inputs (into {} (map (fn [[k input]] [k (:value input)]) (:inputs tool)))
+             :runtime (or runtime {})}
+      (seq lib) (assoc :fleur/expression-lib (vec lib)))))
 
 (defn- eval-when-context
   "Evaluate `v` against `context` when a context is supplied; otherwise return
@@ -150,88 +141,249 @@
   [v context js?]
   (if context (expr/evaluate v context {:js? js?}) v))
 
-(defn- record-type?
-  "True if `t` is a parsed CWL record type: a map with :type \"record\" and
-   :fields."
-  [t]
-  (and (map? t) (= "record" (some-> (:type t) name)) (:fields t)))
+;;; ---------------------------------------------------------------------------
+;;; Command-line bindings (a port of cwltool's Builder.bind_input /
+;;; generate_arg). Each binding is a map with a `:position` sort key (a vector
+;;; of ints and strings), an optional `:datum`, and the CommandLineBinding
+;;; fields (`:prefix`, `:separate`, `:itemSeparator`, `:valueFrom`,
+;;; `:shellQuote`).
+;;; ---------------------------------------------------------------------------
 
-(defn- leaf-field-name
-  "Leaf name (keyword) of a possibly cwljava-scoped record field `:name`,
-   e.g. `file:...#point/x` -> :x."
-  [n]
-  (-> (str n) (str/split #"#") last (str/split #"/") last keyword))
+(defn- eval-position
+  "A binding's `position`, evaluating an expression (with `self` = datum)."
+  [{:keys [context js?]} position datum]
+  (if (string? position)
+    (if context
+      (let [r (expr/evaluate position (assoc context :self datum) {:js? js?})]
+        (if (integer? r)
+          r
+          (throw (ex-info (str "'position' expressions must evaluate to an int, not "
+                               (pr-str r) " (from " position ")")
+                          {:position position :result r}))))
+      0)
+    (or position 0)))
 
-(defn- binding-entry
-  "One sortable command-line entry: a `binding` applied to `value` of type
-   `type-kw`, with `name` as the tie-break. A binding :valueFrom is evaluated
-   (with `self` = value) when a context is supplied."
-  [context js? type-kw binding value name]
-  (let [v (if (and context (contains? binding :valueFrom))
-            (expr/evaluate (:valueFrom binding) (assoc context :self value) {:js? js?})
-            value)]
-    {:sort-key [(get binding :position 0) 1 name]
-     :tokens (binding-tokens type-kw binding v)}))
+(defn- as-vec [x] (cond (nil? x) [] (sequential? x) (vec x) :else [x]))
 
-(defn- input-entries
-  "Sortable command-line entries for one input. A record-typed input contributes
-   nothing itself but recurses into each field that carries an `inputBinding`
-   (CWL binds record fields, not the record as a whole). A non-record input with
-   an `inputBinding` contributes a single entry; an input without one contributes
-   nothing (it is not placed on the command line)."
-  [context js? [input-key input]]
-  (let [t (:type input)
-        value (:value input)]
+(defn- wrap-binding
+  "Prefix each nested binding's position with this level's, then append this
+   level's binding itself (when there is one)."
+  [binding nested]
+  (if binding
+    (conj (mapv #(update % :position (fn [p] (vec (concat (:position binding) p)))) nested)
+          binding)
+    (vec nested)))
+
+(defn- any-kind
+  "The concrete kind of a value bound against type Any."
+  [datum]
+  (cond
+    (and (map? datum) (= "File" (some-> (:class datum) name)))      "File"
+    (and (map? datum) (= "Directory" (some-> (:class datum) name))) "Directory"
+    (map? datum)                                                     "record"
+    (sequential? datum)                                              "array"
+    :else                                                            "Any"))
+
+(defn- bind-input
+  "Bindings contributed by `datum` bound against `schema` (a map with `:type`
+   and optionally `:inputBinding`), following CWL's recursive rules for
+   unions, arrays, records and nested input bindings (a port of cwltool's
+   `bind_input`). `lead-pos`/`tail-pos` are spliced around this level's
+   position in the sort key."
+  [env schema datum lead-pos tail-pos]
+  (let [defs (:defs env)
+        ib (:inputBinding schema)
+        binding (when (map? ib)
+                  (let [p (if (contains? ib :position)
+                            (as-vec (eval-position env (:position ib) datum))
+                            [0])]
+                    (assoc ib
+                           :position (vec (concat (as-vec lead-pos) p (as-vec tail-pos)))
+                           :datum datum)))
+        value-from? (contains? binding :valueFrom)
+        t (let [t (:type schema)
+                t (if (keyword? t) (name t) t)]
+            (cond
+              (and (string? t) (or (str/ends-with? t "?") (str/ends-with? t "[]")))
+              (types/resolve-type t)
+              ;; a bare "array" type (no items) binds like {type: array, items: Any}
+              (and (= "array" t) (not (contains? schema :items)))
+              {:type "array" :items "Any"}
+              :else t))
+        carry (select-keys schema [:secondaryFiles :format :streamable :loadContents])]
     (cond
-      (record-type? t)
-      (mapcat (fn [field]
-                (when (:inputBinding field)
-                  (let [fname (leaf-field-name (:name field))]
-                    (input-entries context js?
-                                   [fname {:type (:type field)
-                                           :inputBinding (:inputBinding field)
-                                           :value (get value fname (get value (name fname)))}]))))
-              (:fields t))
+      ;; union: bind against the first member the datum matches
+      (sequential? t)
+      (let [member (or (types/select-member t datum defs)
+                       (throw (ex-info (str (pr-str datum) " is not a valid value for union type "
+                                            (pr-str (mapv types/kind t)))
+                                       {:datum datum :type t})))
+            inner (bind-input env (assoc schema :type member) datum lead-pos tail-pos)]
+        ;; with a valueFrom only this level's binding is emitted
+        (if value-from? (if binding [binding] []) inner))
 
-      (:inputBinding input)
-      [(binding-entry context js? (input-type input) (:inputBinding input) value (name input-key))]
+      ;; a schema map (array/record/enum): its own inputBinding nests inside
+      (map? t)
+      (let [st (merge (if (and binding
+                               (not (contains? t :inputBinding))
+                               (= "array" (types/kind (:type t) defs))
+                               (not (contains? binding :itemSeparator)))
+                        (assoc t :inputBinding {})
+                        t)
+                      carry)
+            inner (bind-input env st datum lead-pos tail-pos)]
+        (wrap-binding binding (if value-from? [] inner)))
 
-      :else nil)))
+      :else
+      (let [named (when (and (string? t) (not (contains? types/primitive-names t)))
+                    (get defs (types/fragment t)))
+            sch (or named schema)
+            k (let [k (if named (types/kind (:type named) defs) (types/kind t defs))]
+                (if (= "Any" k) (any-kind datum) k))
+            nested (case k
+                     "record"
+                     (let [fields (if (and (= "Any" (types/kind t defs)) (map? datum))
+                                    (map (fn [fk] {:name (name fk) :type "Any"}) (keys datum))
+                                    (types/record-fields (assoc sch :type "record") defs))]
+                       (mapcat (fn [f]
+                                 (let [fname (:name f)
+                                       fv (get datum (keyword fname) (get datum fname))]
+                                   (when (some? fv)
+                                     (bind-input env f fv lead-pos fname))))
+                               fields))
 
-(defn- argument-entry
-  "Build a sortable command-line entry for a CWL `arguments` element. Plain
-   strings become a single token; CommandLineBinding maps honour :position,
-   :prefix and :valueFrom. With a context, expressions are evaluated."
-  [context js? i arg]
-  (if (map? arg)
-    {:sort-key [(get arg :position 0) 0 i]
-     :tokens (binding-tokens :string arg (eval-when-context (:valueFrom arg) context js?))}
-    {:sort-key [0 0 i]
-     :tokens (let [v (eval-when-context arg context js?)]
-               (if (nil? v) [] [(str v)]))}))
+                     "array"
+                     (let [items (or (:items sch) "Any")]
+                       (mapcat (fn [n item]
+                                 (bind-input env
+                                             (merge {:type items
+                                                     :inputBinding (when binding (assoc binding :datum item))}
+                                                    carry)
+                                             item n tail-pos))
+                               (range) datum))
+                     [])]
+        ;; an array passes its binding down to each item instead
+        (wrap-binding (when-not (= "array" k) binding) nested)))))
+
+(defn- generate-arg
+  "Render one binding to its command-line tokens."
+  [{:keys [context js?]} binding]
+  (let [value (if (contains? binding :valueFrom)
+                (eval-when-context (:valueFrom binding)
+                                   (when context (assoc context :self (:datum binding)))
+                                   js?)
+                (:datum binding))
+        prefix (:prefix binding)
+        sep (get binding :separate true)
+        item-sep (:itemSeparator binding)
+        argl (cond
+               (sequential? value)
+               (cond
+                 (and item-sep (seq value)) [(str/join item-sep (map tostr value))]
+                 (contains? binding :valueFrom) ::list
+                 (and prefix (seq value)) ::prefix-only
+                 :else ::none)
+
+               (and (map? value) (#{"File" "Directory"} (some-> (:class value) name))) [value]
+               (map? value)      (if prefix ::prefix-only ::none)
+               (true? value)     (if prefix ::prefix-only ::none)
+               (or (false? value) (nil? value)) ::none
+               :else             [value])]
+    (case argl
+      ::none        []
+      ::prefix-only [prefix]
+      ::list        (into (if prefix [prefix] []) (map tostr value))
+      (vec (mapcat (fn [j]
+                     (cond
+                       (nil? prefix) [(tostr j)]
+                       sep           [prefix (tostr j)]
+                       :else         [(str prefix (tostr j))]))
+                   argl)))))
+
+(defn- compare-position
+  "Compare two binding sort keys like cwltool (Python 2 style): element-wise,
+   a shorter key first on a common prefix, and an int/string pair compared as
+   strings."
+  [a b]
+  (loop [a (seq a) b (seq b)]
+    (cond
+      (and (nil? a) (nil? b)) 0
+      (nil? a) -1
+      (nil? b) 1
+      :else
+      (let [i (first a) j (first b)]
+        (if (= i j)
+          (recur (next a) (next b))
+          (if (or (string? i) (string? j))
+            (compare (str i) (str j))
+            (compare i j)))))))
+
+(defn shell-command?
+  "True if the tool declares ShellCommandRequirement."
+  [tool]
+  (boolean (requirement tool "ShellCommandRequirement")))
+
+(defn command-line-bindings
+  "All command-line bindings for `tool` (baseCommand, arguments and inputs),
+   sorted by position."
+  [tool env]
+  (let [base (:baseCommand tool)
+        base-bindings (map-indexed (fn [i c] {:position [-1000000 i] :datum c})
+                                   (as-vec base))
+        arg-bindings (map-indexed
+                      (fn [i arg]
+                        (cond
+                          (map? arg)
+                          (let [p (:position arg)
+                                p (if (string? p)
+                                    (or (eval-position env p nil) 0)
+                                    (or p 0))]
+                            (assoc arg :position [p i]))
+
+                          (expr/contains-expression? arg)
+                          {:position [0 i] :valueFrom arg}
+
+                          :else {:position [0 i] :datum arg}))
+                      (:arguments tool))
+        input-bindings (mapcat (fn [[k input]]
+                                 (let [v (:value input)]
+                                   (when (some? v)
+                                     (bind-input env (assoc input :name (name k)) v [] (name k)))))
+                               (:inputs tool))]
+    (sort-by :position compare-position
+             (concat input-bindings base-bindings arg-bindings))))
 
 (defn build-command-line
-  "Build the command line for a tool per the CWL algorithm: collect binding
-   entries from `arguments` and inputs, sort them by [position, kind, name],
-   render each to tokens, and prepend `baseCommand`.
+  "Build the command line for a tool per the CWL algorithm (CommandLineTool
+   §4.1): collect bindings from `baseCommand`, `arguments` and the inputs
+   (recursing into records, arrays and unions), sort them by position, and
+   render each to tokens.
+
+   Under ShellCommandRequirement the tokens are joined into a single shell
+   script (each quoted unless its binding has `shellQuote: false`) and the
+   command line becomes `[\"/bin/sh\" \"-c\" script]`.
 
    With the 2-arity form, `context` (see `evaluation-context`) enables
-   evaluation of parameter references / expressions in `arguments` and
-   `valueFrom`; JavaScript is used when the tool declares
+   evaluation of parameter references / expressions in `arguments`,
+   `valueFrom` and `position`; JavaScript is used when the tool declares
    InlineJavascriptRequirement. The 1-arity form emits expressions literally."
   ([tool] (build-command-line tool nil))
   ([tool context]
-   (let [js? (inline-javascript? tool)
-         base-command (:baseCommand tool)
-         base (cond
-                (nil? base-command)        []
-                (sequential? base-command) (vec base-command)
-                :else                      [base-command])
-         arg-entries (map-indexed (partial argument-entry context js?) (:arguments tool))
-         in-entries (mapcat (partial input-entries context js?) (:inputs tool))
-         ordered (sort-by :sort-key (concat arg-entries in-entries))
-         command-line-elements (concat base (mapcat :tokens ordered))]
-     (assoc tool :commandLine command-line-elements))))
+   (let [env {:context context
+              :js? (inline-javascript? tool)
+              :defs (types/schema-defs tool)}
+         bindings (command-line-bindings tool env)
+         command-line
+         (if (shell-command? tool)
+           ["/bin/sh" "-c"
+            (str/join " " (mapcat (fn [b]
+                                    (let [toks (generate-arg env b)]
+                                      (if (get b :shellQuote true)
+                                        (map shell-quote toks)
+                                        toks)))
+                                  bindings))]
+           (vec (mapcat #(generate-arg env %) bindings)))]
+     (assoc tool :commandLine command-line))))
 
 (defn- as-path
   "A File/Directory value's :path, or the value itself if already a path string."
@@ -303,6 +455,11 @@
        (spit (io/file outdir stderr-name) (:err result)))
      (assoc tool :executionResult result))))
 
+;;; ---------------------------------------------------------------------------
+;;; Output collection (a port of cwltool's collect_output_ports /
+;;; collect_output)
+;;; ---------------------------------------------------------------------------
+
 (defn glob-pattern-to-regex
   "Convert a simple glob pattern to a regex pattern."
   [pattern]
@@ -312,145 +469,318 @@
       (str/replace "?" ".")
       re-pattern))
 
-(defn glob-files
-  "Find files matching a glob pattern in the given directory."
-  [directory pattern]
-  (let [dir-file (io/file directory)
-        pattern-regex (glob-pattern-to-regex pattern)]
-    (->> dir-file
-         .listFiles
-         (filter #(.isFile %))
-         (map #(.getPath %))
-         (filter #(re-matches pattern-regex (.getName (io/file %)))))))
+(defn- glob-meta? [s] (boolean (re-find #"[*?\[]" s)))
 
-(defn- file-object
-  "A CWL File object for a path on disk."
-  [path]
-  {:class "File"
-   :path path
-   :basename (.getName (io/file path))})
+(defn- glob-matcher [pat]
+  (.getPathMatcher (java.nio.file.FileSystems/getDefault) (str "glob:" pat)))
 
-(defn- strip-extensions
-  "Remove `n` trailing extensions (text after the last dot) from `path`."
-  [path n]
-  (reduce (fn [p _]
-            (let [i (.lastIndexOf p ".")]
-              (if (pos? i) (subs p 0 i) p)))
-          path
-          (range n)))
-
-(defn- secondary-file-paths
-  "Resolve one secondaryFiles pattern against a primary File `value`.
-   A pattern may be a CWL expression (evaluated with `self` = the primary File,
-   yielding a path/File or a list of them) or a string suffix rule where each
-   leading `^` strips one extension from the primary path before appending the
-   remainder (e.g. \".bai\" -> path+\".bai\"; \"^.idx\" -> path-ext+\".idx\")."
-  [pattern value context js?]
-  (let [pattern (if (map? pattern) (:pattern pattern) pattern)]
+(defn glob-paths
+  "Paths (absolute strings) under `dir` matching the glob `pattern`, sorted.
+   Like Python's glob: `*`/`?`/`[...]` match within one path component,
+   wildcards do not match a leading dot, and a pattern without wildcards
+   matches the named file or directory if it exists. `.` is `dir` itself."
+  [dir pattern]
+  (let [root (io/file dir)]
     (cond
-      (and context (expr/contains-expression? pattern))
-      (let [result (expr/evaluate pattern (assoc context :self value) {:js? js?})]
-        (->> (if (sequential? result) result [result])
-             (map as-path)
-             (remove nil?)))
+      (or (= "." pattern) (= "./" pattern) (= "" pattern))
+      [(.getPath root)]
 
-      (string? pattern)
-      (let [path (as-path value)
-            carets (count (take-while #{\^} pattern))
-            suffix (subs pattern carets)]
-        [(str (strip-extensions path carets) suffix)])
+      (not (glob-meta? pattern))
+      (let [f (io/file root pattern)]
+        (if (.exists f) [(str (.normalize (.toPath f)))] []))
 
-      :else nil)))
+      :else
+      (let [parts (remove #(or (= "" %) (= "." %)) (str/split pattern #"/"))]
+        (->> (reduce (fn [paths part]
+                       (if (glob-meta? part)
+                         (let [m (glob-matcher part)
+                               hidden-ok? (str/starts-with? part ".")]
+                           (for [^java.io.File p paths
+                                 :when (.isDirectory p)
+                                 ^java.io.File c (sort-by #(.getName ^java.io.File %) (.listFiles p))
+                                 :when (and (or hidden-ok? (not (str/starts-with? (.getName c) ".")))
+                                            (.matches m (.toPath (io/file (.getName c)))))]
+                             c))
+                         (for [^java.io.File p paths
+                               :let [c (io/file p part)]
+                               :when (.exists c)]
+                           c)))
+                     [root]
+                     parts)
+             (map #(.getPath ^java.io.File %))
+             sort
+             vec)))))
 
-(defn- attach-secondary-files
-  "Attach existing secondaryFiles to a bound File `value` per `output-spec`."
-  [value output-spec context js?]
-  (if-let [patterns (:secondaryFiles output-spec)]
-    (let [patterns (if (sequential? patterns) patterns [patterns])
-          found (->> patterns
-                     (mapcat #(secondary-file-paths % value context js?))
-                     (filter #(.exists (io/file %)))
-                     (mapv file-object))]
-      (cond-> value (seq found) (assoc :secondaryFiles found)))
-    value))
+(defn glob-files
+  "Find files (not directories) matching a glob pattern in the given directory."
+  [directory pattern]
+  (filter #(.isFile (io/file %)) (glob-paths directory pattern)))
 
-(defn- attach-format
-  "Attach an evaluated `format` to a bound File `value` per `output-spec`."
-  [value output-spec context js?]
-  (if-let [fmt (:format output-spec)]
-    (assoc value :format (if context (expr/evaluate fmt context {:js? js?}) fmt))
-    value))
+(defn- load-listing-mode
+  "The effective loadListing for a Directory output: the outputBinding's, else
+   the tool's LoadListingRequirement, else no_listing."
+  [tool binding]
+  (or (some-> (:loadListing binding) name)
+      (some-> (requirement tool "LoadListingRequirement") :loadListing name)
+      "no_listing"))
 
-(defn- glob-patterns
-  "Evaluate an outputBinding :glob into a seq of concrete pattern strings.
-   `glob` may be a string, an expression, or a list thereof."
+(defn- fs-object
+  "A CWL File/Directory object for an existing path on disk, with location,
+   basename/nameroot/nameext and (for Files) size and checksum."
+  [path]
+  (let [f (io/file path)
+        bn (.getName f)
+        i (.lastIndexOf bn ".")
+        [nr ne] (if (pos? i) [(subs bn 0 i) (subs bn i)] [bn ""])]
+    (if (.isDirectory f)
+      {:class "Directory" :location (stg/path->location path) :path path :basename bn}
+      {:class "File" :location (stg/path->location path) :path path :basename bn
+       :nameroot nr :nameext ne
+       :size (.length f) :checksum (stg/sha1-checksum path)})))
+
+(defn- listing
+  "Directory listing entries (File/Directory objects) for `path`; `deep?`
+   recurses into subdirectories."
+  [path deep?]
+  (->> (.listFiles (io/file path))
+       (sort-by #(.getName ^java.io.File %))
+       (mapv (fn [^java.io.File c]
+               (let [o (fs-object (.getPath c))]
+                 (if (and deep? (.isDirectory c))
+                   (assoc o :listing (listing (.getPath c) true))
+                   o))))))
+
+(defn- substitute-suffix
+  "Apply a secondaryFiles suffix pattern to a basename: each leading `^`
+   removes one extension before the remainder is appended."
+  [value pattern]
+  (if (str/starts-with? pattern "^")
+    (let [i (.lastIndexOf ^String value ".")]
+      (if (neg? i)
+        (str value (str/replace pattern #"^\^+" ""))
+        (recur (subs value 0 i) (subs pattern 1))))
+    (str value pattern)))
+
+(defn- secondary-files-for
+  "Collect the secondaryFiles of an output `primary` File per `patterns`."
+  [primary patterns context js?]
+  (let [path (:path primary)
+        prefix (subs path 0 (inc (.lastIndexOf ^String path "/")))]
+    (reduce
+     (fn [acc sf]
+       (let [sf (if (map? sf) sf {:pattern sf})
+             pattern (:pattern sf)
+             [pattern optional?] (if (and (string? pattern) (str/ends-with? pattern "?")
+                                          (not (expr/contains-expression? pattern)))
+                                   [(subs pattern 0 (dec (count pattern))) true]
+                                   [pattern false])
+             required (let [r (:required sf)]
+                        (cond
+                          (string? r) (eval-when-context r (when context (assoc context :self primary)) js?)
+                          (some? r)   r
+                          :else       false))
+             required (and required (not optional?))
+             items (if (expr/contains-expression? pattern)
+                     (eval-when-context pattern (when context (assoc context :self primary)) js?)
+                     (substitute-suffix (:basename primary) pattern))]
+         (reduce (fn [acc item]
+                   (cond
+                     (or (nil? item) (= "" item)) acc
+                     :else
+                     (let [p (if (string? item)
+                               (str prefix item)
+                               (or (:path item) (stg/location->path (:location item))))
+                           p (if (.isAbsolute (io/file p)) p (str prefix p))
+                           f (io/file p)]
+                       (cond
+                         (.exists f) (conj acc (cond-> (fs-object p)
+                                                 (and (map? item) (:basename item))
+                                                 (assoc :basename (:basename item))))
+                         required (throw (ex-info (str "Missing required secondary file '" p "'")
+                                                  {:path p}))
+                         :else acc))))
+                 acc
+                 (if (sequential? items) items [items]))))
+     []
+     (if (sequential? patterns) patterns [patterns]))))
+
+(defn- falsy?
+  "Python truthiness, as cwltool uses it for output results."
+  [v]
+  (or (nil? v) (false? v) (and (number? v) (zero? v)) (= "" v)
+      (and (coll? v) (empty? v))))
+
+(declare collect-output)
+
+(defn- glob-strings
+  "Evaluate an outputBinding :glob into a seq of pattern strings."
   [glob context js?]
   (->> (if (sequential? glob) glob [glob])
-       (map #(if context (expr/evaluate % context {:js? js?}) %))
+       (map #(eval-when-context % context js?))
        (mapcat #(if (sequential? %) % [%]))
-       (remove nil?)))
+       (remove falsy?)
+       (map (fn [g]
+              (when-not (string? g)
+                (throw (ex-info (str "Resolved glob patterns must be strings, not " (pr-str g))
+                                {:glob glob})))
+              g))))
 
-(defn- array-output-type?
-  "True if an output type denotes an array of File (e.g. \"File[]\" or a parsed
-   {:type \"array\" :items \"File\"})."
-  [output-type]
-  (or (= output-type "File[]")
-      (and (map? output-type)
-           (= "array" (some-> (:type output-type) name)))))
+(defn- collect-output
+  "Collect one output parameter `schema` from `outdir`."
+  [tool schema outdir context js?]
+  (let [defs (types/schema-defs tool)
+        t (types/resolve-type (:type schema) defs)
+        binding (:outputBinding schema)
+        result
+        (when binding
+          (let [runtime-outdir (get-in context [:runtime :outdir])
+                patterns (when (contains? binding :glob)
+                           (map (fn [g]
+                                  (cond
+                                    (and runtime-outdir (str/starts-with? g (str runtime-outdir "/")))
+                                    (subs g (inc (count runtime-outdir)))
+                                    (= g runtime-outdir) "."
+                                    (str/starts-with? g "/")
+                                    (throw (ex-info "glob patterns must not start with '/'" {:glob g}))
+                                    :else g))
+                                (glob-strings (:glob binding) context js?)))
+                ll (load-listing-mode tool binding)
+                r (->> patterns
+                       (mapcat #(glob-paths outdir %))
+                       (mapv (fn [p]
+                               (let [o (fs-object p)]
+                                 (cond
+                                   (= "Directory" (:class o))
+                                   (if (not= "no_listing" ll)
+                                     (assoc o :listing (listing p (= "deep_listing" ll)))
+                                     o)
+
+                                   (:loadContents binding)
+                                   (assoc o :contents (stg/load-contents p))
+
+                                   :else o)))))
+                members (types/union-members t)
+                optional? (types/optional? t)
+                single? (types/file-like? t)
+                result (if (contains? binding :outputEval)
+                         (eval-when-context (:outputEval binding)
+                                            (when context (assoc context :self r))
+                                            js?)
+                         r)
+                result (if single?
+                         (cond
+                           (and (falsy? result) (not optional?))
+                           (throw (ex-info (str "Did not find output file with glob pattern: "
+                                                (pr-str (vec patterns)))
+                                           {:glob (vec patterns)}))
+                           (falsy? result) result
+                           (sequential? result)
+                           (if (> (count result) 1)
+                             (throw (ex-info "Multiple matches for output item that is a single file."
+                                             {:matches result}))
+                             (first result))
+                           :else result)
+                         result)
+                decorate (fn [primary]
+                           (if (map? primary)
+                             (cond-> primary
+                               (:secondaryFiles schema)
+                               (assoc :secondaryFiles
+                                      (secondary-files-for primary (:secondaryFiles schema) context js?))
+                               (:format schema)
+                               (assoc :format (eval-when-context
+                                               (:format schema)
+                                               (when context (assoc context :self primary))
+                                               js?)))
+                             primary))
+                result (cond
+                         (not (or (:secondaryFiles schema) (:format schema))) result
+                         (sequential? result) (mapv decorate result)
+                         :else (decorate result))]
+            (if (and (falsy? result) optional?)
+              (if (or (= 0 result) (= "" result)) result nil)
+              result)))]
+    (if (and (falsy? result)
+             (= "record" (types/kind t defs))
+             (seq (types/record-fields t defs)))
+      (into {}
+            (for [f (types/record-fields t defs)]
+              [(keyword (:name f)) (collect-output tool f outdir context js?)]))
+      result)))
+
+(defn- revmap-file
+  "Make a File/Directory from cwl.output.json point at the host: resolve a
+   relative `location`/`path` against `outdir` and translate a container path
+   (under `container-outdir`) back to the host outdir."
+  [outdir container-outdir obj]
+  (let [p (or (:path obj) (stg/location->path (:location obj)))
+        p (cond
+            (nil? p) nil
+            (and container-outdir (or (= p container-outdir)
+                                      (str/starts-with? p (str container-outdir "/"))))
+            (str outdir (subs p (count container-outdir)))
+            (.isAbsolute (io/file p)) p
+            :else (str (io/file outdir p)))]
+    (cond-> obj
+      p (assoc :path p :location (stg/path->location p))
+      (:secondaryFiles obj) (update :secondaryFiles
+                                    #(mapv (partial revmap-file outdir container-outdir) %))
+      (:listing obj) (update :listing #(mapv (partial revmap-file outdir container-outdir) %)))))
+
+(defn- walk-fs-objects
+  "Apply `f` to every File/Directory object in an output value."
+  [f v]
+  (cond
+    (and (map? v) (#{"File" "Directory"} (some-> (:class v) name))) (f v)
+    (map? v)        (into {} (map (fn [[k x]] [k (walk-fs-objects f x)]) v))
+    (sequential? v) (mapv #(walk-fs-objects f %) v)
+    :else           v))
+
+(defn- read-cwl-output-json
+  "The output object from a tool-written `cwl.output.json` in `outdir`, with
+   File/Directory paths made absolute and their metadata populated."
+  [f outdir context]
+  (let [data (json/read-str (slurp f) :key-fn keyword)
+        container-outdir (:container-outdir context)]
+    (walk-fs-objects
+     (fn [o]
+       (let [o (revmap-file outdir container-outdir o)]
+         (if (and (:path o) (.exists (io/file (:path o))))
+           (merge o (dissoc (fs-object (:path o)) :basename) (select-keys o [:basename]))
+           o)))
+     data)))
 
 (defn bind-outputs
-  "Bind outputs by collecting files matching outputBinding globs. With a
-   `context`, `glob`/`secondaryFiles`/`format` expressions are evaluated and
-   files are collected from `runtime.outdir`; otherwise the current working
-   directory is used and globs are treated literally."
+  "Collect the tool's outputs into `:boundOutputs`. If the tool wrote
+   `cwl.output.json` in its output directory, that is the output object.
+   Otherwise each output is collected from its `outputBinding`: `glob`
+   patterns (expressions allowed) are matched in `runtime.outdir` (or the
+   current directory without a context) into File/Directory objects carrying
+   location, basename, nameroot/nameext, size and checksum; `loadContents`,
+   `loadListing`, `outputEval` (with `runtime.exitCode` available),
+   `secondaryFiles` and `format` are applied, single File/Directory outputs
+   are unwrapped, and record-typed outputs are collected field by field."
   ([tool] (bind-outputs tool nil))
   ([tool context]
    (let [outputs (:outputs tool)
          js? (inline-javascript? tool)
          working-dir (or (get-in context [:runtime :outdir])
-                         (System/getProperty "user.dir"))]
-     (if outputs
-       (let [bound-outputs
-             (into {}
-                   (for [[output-key output-spec] outputs]
-                     (let [binding (:outputBinding output-spec)
-                           glob (:glob binding)]
-                       (if glob
-                         (let [matching-files (->> (glob-patterns glob context js?)
-                                                   (mapcat #(glob-files working-dir %))
-                                                   distinct)
-                               output-type (:type output-spec)
-                               decorate #(-> % (attach-secondary-files output-spec context js?)
-                                             (attach-format output-spec context js?))
-                               ;; loadContents attaches each globbed File's
-                               ;; contents as `.contents` (visible to outputEval);
-                               ;; a file over 64 KiB is a fatal error.
-                               files (mapv (fn [p]
-                                             (cond-> (file-object p)
-                                               (:loadContents binding) (assoc :contents (stg/load-contents p))))
-                                           matching-files)]
-                           [output-key
-                            (cond
-                              ;; outputEval derives the output value from the glob
-                              ;; result (bound to `self`); it may be any type.
-                              (:outputEval binding)
-                              (let [self (mapv decorate files)]
-                                (if context
-                                  (expr/evaluate (:outputEval binding) (assoc context :self self) {:js? js?})
-                                  (:outputEval binding)))
+                         (System/getProperty "user.dir"))
+         exit (get-in tool [:executionResult :exit])
+         context (cond-> context
+                   (and context (some? exit)) (assoc-in [:runtime :exitCode] exit))
+         custom (io/file working-dir "cwl.output.json")]
+     (cond
+       (and context (.isFile custom))
+       (assoc tool :boundOutputs (read-cwl-output-json custom working-dir context))
 
-                              (array-output-type? output-type)
-                              (mapv decorate files)
+       outputs
+       (assoc tool :boundOutputs
+              (into {}
+                    (for [[output-key output-spec] outputs]
+                      [output-key (collect-output tool output-spec working-dir context js?)])))
 
-                              (= output-type "File")
-                              (when (seq files) (decorate (first files)))
-
-                              :else
-                              {:error (str "Unsupported output type: " output-type)})])
-                         [output-key {:error "No glob pattern specified"}]))))]
-         (assoc tool :boundOutputs bound-outputs))
-       tool))))
-
+       :else tool))))
 (defn- run-docker
   "Run a dockerized tool: mount inputs read-only and outdir/tmpdir read-write,
    remap input paths to their container locations, build the command line with a
@@ -504,7 +834,7 @@
   [tool]
   (reduce
    (fn [tool [out-id spec]]
-     (let [t (some-> (:type spec) name)]
+     (let [t (let [t (:type spec)] (cond (keyword? t) (name t) (string? t) (types/fragment t)))]
        (if (#{"stdout" "stderr"} t)
          (let [stream (keyword t)
                fname  (or (get tool stream) (str (name out-id) "." t))]

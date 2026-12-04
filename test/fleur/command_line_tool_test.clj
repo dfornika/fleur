@@ -307,10 +307,14 @@
     (let [tool {:baseCommand "echo"}]
       (is (= tool (t/bind-outputs tool)))))
 
-  (testing "an output with no glob reports an error"
-    (is (= {:result {:error "No glob pattern specified"}}
+  (testing "a required File output with no glob (no match) is an error"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Did not find output file"
+                          (t/bind-outputs {:outputs {:result {:type "File"
+                                                              :outputBinding {}}}}))))
+  (testing "an optional File output with no match is null"
+    (is (= {:result nil}
            (:boundOutputs
-            (t/bind-outputs {:outputs {:result {:type "File"
+            (t/bind-outputs {:outputs {:result {:type ["null" "File"]
                                                 :outputBinding {}}}}))))))
 
 ;;; ---------------------------------------------------------------------------

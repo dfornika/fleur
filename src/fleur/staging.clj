@@ -9,6 +9,7 @@
    symlinks) inputs into the working directory, and `initial-work-dir!` stages
    the entries listed by `InitialWorkDirRequirement`."
   (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.data.json :as json]
             [fleur.expression :as expr]
             [fleur.runtime :as rt])
@@ -28,37 +29,107 @@
       [(subs basename 0 i) (subs basename i)]
       [basename ""])))
 
-(defn- strip-file-uri [s]
-  (if (and (string? s) (.startsWith s "file://"))
-    (subs s (count "file://"))
-    s))
+(defn location->path
+  "A local filesystem path for a CWL `location`: `file://` URIs (and the
+   `file:/x` form) are decoded (percent-escapes included); anything else is
+   returned as is."
+  [s]
+  (cond
+    (not (string? s)) s
+    (.startsWith ^String s "file:")
+    (try (.getPath (java.net.URI. s))
+         (catch Exception _
+           (str/replace s #"^file:(//)?" "")))
+    :else s))
+
+(def ^:private strip-file-uri location->path)
+
+(defn path->location
+  "A `file://` URI for an absolute local path (percent-encoding characters
+   that are not legal in a URI path, such as spaces and `#`)."
+  [path]
+  (.toString (java.net.URI. "file" nil (str path) nil)))
+
+(defn sha1-checksum
+  "CWL checksum string (`sha1$<hex>`) of a file's contents."
+  [path]
+  (let [md (java.security.MessageDigest/getInstance "SHA-1")
+        buf (byte-array 65536)]
+    (with-open [in (io/input-stream (io/file path))]
+      (loop []
+        (let [n (.read in buf)]
+          (when (pos? n)
+            (.update md buf 0 n)
+            (recur)))))
+    (str "sha1$" (apply str (map #(format "%02x" (bit-and % 0xff)) (.digest md))))))
 
 (defn- absolutize
   "Absolute path string for `p`, resolved against `base` when `p` is relative."
   [base p]
-  (let [f (io/file (strip-file-uri p))]
-    (.getPath (.getAbsoluteFile (if (.isAbsolute f) f (io/file base p))))))
+  (let [p (strip-file-uri p)
+        f (io/file p)]
+    (str (.normalize (.toPath (.getAbsoluteFile (if (.isAbsolute f) f (io/file base p))))))))
 
 (defn file-object?
   "True if `v` is a CWL File or Directory object."
   [v]
   (and (map? v) (contains? #{"File" "Directory"} (:class v))))
 
+(declare copy-tree!)
+
+(defn- literal-dir
+  "A fresh temporary directory for materializing File/Directory literals."
+  []
+  (str (Files/createTempDirectory "fleur-literal" (make-array FileAttribute 0))))
+
+(declare resolve-file)
+
+(defn- materialize-literal!
+  "Write a File literal (`contents`, no location) or create a Directory literal
+   (`listing`, no location) under a fresh temp directory, returning the object
+   with its `:path` set. Directory listing entries are resolved (against
+   `base-dir`) and copied in."
+  [base-dir obj]
+  (let [dir (literal-dir)
+        bn (or (:basename obj)
+               (str (if (= "File" (:class obj)) "file" "dir") "-" (System/nanoTime)))
+        target (io/file dir bn)]
+    (if (= "File" (:class obj))
+      (do (spit target (or (:contents obj) ""))
+          (assoc obj :path (.getPath target)))
+      (do (.mkdirs target)
+          (doseq [entry (:listing obj)]
+            (let [e (resolve-file base-dir entry)
+                  src (io/file (:path e))
+                  dest (io/file target (or (:basename entry) (:basename e) (.getName src)))]
+              (if (.isDirectory src)
+                (copy-tree! src dest)
+                (io/copy src dest))))
+          (-> obj (dissoc :listing) (assoc :path (.getPath target)))))))
+
 (defn resolve-file
-  "Absolutize a File/Directory object's `:path` against `base-dir` and populate
-   CWL metadata (basename, dirname, nameroot/nameext for Files, size when the
-   file exists). Recurses into `:secondaryFiles` and Directory `:listing`.
-   Non-File values pass through unchanged."
+  "Absolutize a File/Directory object's `:path` (or `:location`, decoding
+   `file://` URIs) against `base-dir` and populate CWL metadata (location as a
+   `file://` URI, basename, dirname, nameroot/nameext for Files, size when the
+   file exists). File/Directory literals (`contents`/`listing` without a
+   location) are materialized into a temp directory first. Recurses into
+   `:secondaryFiles` and Directory `:listing`. Non-File values pass through
+   unchanged."
   [base-dir obj]
   (if-not (file-object? obj)
     obj
-    (let [p (or (:path obj) (:location obj))
+    (let [obj (if (and (nil? (:path obj)) (nil? (:location obj))
+                       (or (contains? obj :contents) (contains? obj :listing)))
+                (materialize-literal! base-dir obj)
+                obj)
+          p (or (:path obj) (:location obj))
           abs (when p (absolutize base-dir p))
           f (when abs (io/file abs))
           bn (when f (.getName f))
           [nr ne] (if bn (split-ext bn) [nil ""])]
       (cond-> obj
         abs                     (assoc :path abs
+                                       :location (path->location abs)
                                        :basename bn
                                        :dirname (some-> (.getParent f) str))
         (= "File" (:class obj)) (assoc :nameroot nr :nameext ne)
@@ -227,3 +298,59 @@
        (doseq [entry (if (sequential? listing) listing [listing])]
          (stage-entry! outdir entry context js?))))
    outdir))
+
+;;; ---------------------------------------------------------------------------
+;;; Final output object
+;;; ---------------------------------------------------------------------------
+
+(defn- dir-listing
+  "Deep listing (File/Directory objects) of the directory at `path`."
+  [path]
+  (->> (.listFiles (io/file path))
+       (sort-by #(.getName ^java.io.File %))
+       (mapv (fn [^java.io.File c]
+               (if (.isDirectory c)
+                 {:class "Directory" :location (path->location (.getPath c))
+                  :path (.getPath c) :basename (.getName c)
+                  :listing (dir-listing (.getPath c))}
+                 {:class "File" :location (path->location (.getPath c))
+                  :path (.getPath c) :basename (.getName c)
+                  :size (.length c) :checksum (sha1-checksum (.getPath c))})))))
+
+(defn finalize-fs-object
+  "Complete a File/Directory object for a final output: a `file://` location,
+   basename, and for Files `size` and `checksum`; Directories get a deep
+   `listing` (cwltool semantics). File `contents` are dropped, as cwltool does
+   when relocating outputs. Recurses into `secondaryFiles`/`listing`."
+  [obj]
+  (let [p (or (:path obj) (location->path (:location obj)))
+        f (when (and (string? p) (not (str/starts-with? p "_:"))) (io/file p))
+        exists? (and f (.exists f))
+        obj (cond-> obj
+              exists? (assoc :path (.getPath f)
+                             :location (path->location (.getPath f)))
+              (and exists? (nil? (:basename obj))) (assoc :basename (.getName f)))]
+    (case (:class obj)
+      "File"
+      (cond-> (dissoc obj :contents)
+        (and exists? (.isFile f)) (assoc :size (.length f)
+                                         :checksum (sha1-checksum (.getPath f)))
+        (:secondaryFiles obj) (update :secondaryFiles #(mapv finalize-fs-object %)))
+
+      "Directory"
+      (cond
+        (contains? obj :listing) (update obj :listing #(mapv finalize-fs-object %))
+        (and exists? (.isDirectory f)) (assoc obj :listing (dir-listing (.getPath f)))
+        :else obj)
+
+      obj)))
+
+(defn finalize-output
+  "Walk an output value, completing every File/Directory object with
+   `finalize-fs-object`."
+  [v]
+  (cond
+    (file-object? v) (finalize-fs-object v)
+    (map? v)         (into (empty v) (map (fn [[k x]] [k (finalize-output x)]) v))
+    (sequential? v)  (mapv finalize-output v)
+    :else            v))

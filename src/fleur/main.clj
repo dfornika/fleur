@@ -13,7 +13,8 @@
             [clojure.data.json :as json]
             [clj-yaml.core :as yaml]
             [fleur.log :as log]
-            [fleur.process :as process])
+            [fleur.process :as process]
+            [fleur.staging :as stg])
   (:gen-class))
 
 (def version "0.1.0")
@@ -85,6 +86,13 @@
          opts (merge {:basedir doc-basedir :job-basedir job-basedir} opts)]
      (:boundOutputs (process/run-file cwl-file (load-job job-file) opts)))))
 
+(defn output-json
+  "Render a process's output object as the JSON printed by the CLI: File and
+   Directory objects are completed (`file://` location, size, sha1 checksum,
+   deep Directory listing; see `fleur.staging/finalize-output`)."
+  [result]
+  (json/write-str (stg/finalize-output result) :escape-slash false))
+
 (defn -main [& args]
   (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)]
     (cond
@@ -112,7 +120,7 @@
         (try
           (let [result (run-document cwl-file job-file opts)]
             (log/shutdown!)                     ; flush stderr/file before the result
-            (println (json/write-str result))
+            (println (output-json result))
             (flush)
             (System/exit 0))
           (catch Throwable e
