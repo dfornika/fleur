@@ -405,7 +405,14 @@
         (let [result (f (cond-> (assoc opts ::run run)
                           (and engine (not (:container-engine opts))) (assoc :container-engine engine)
                           (not (:container-opts opts))
-                          (assoc :container-opts (get-in cfg [:container :apptainer]))))
+                          (assoc :container-opts
+                                 (cond-> (get-in cfg [:container :apptainer])
+                                   ;; `singularity` = the apptainer engine with that binary
+                                   (and (= :singularity (some-> (or (:container-engine opts)
+                                                                    (get-in cfg [:container :engine]))
+                                                                name keyword))
+                                        (not (get-in cfg [:container :apptainer :binary])))
+                                   (assoc :binary "singularity")))))
               result (if (and (:outdir opts) (map? result) (contains? result :boundOutputs))
                        (update result :boundOutputs publish-outputs (:outdir opts) workdir)
                        result)]

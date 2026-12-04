@@ -374,7 +374,10 @@
                (executor-opts (:step adj)) (assoc :executor-opts (executor-opts (:step adj))))
         res #(adjusted-resources (resources tool % js?) runtime adj)]
     (if req
-      (let [spec (container/plan tool req host-out host-tmp opts)
+      (let [spec (cond-> (container/plan tool req host-out host-tmp opts)
+                   (= :apptainer (:container-engine opts))
+                   (assoc :engine-opts (merge {:cacheDir (str (:workdir run) "/sif")}
+                                              (:container-opts opts))))
             c-runtime (assoc runtime :outdir (:outdir spec) :tmpdir (:tmpdir spec))
             host-ctx (clt/evaluation-context tool runtime)
             c-tool (docker/remap-tool-paths tool (:path-map spec))

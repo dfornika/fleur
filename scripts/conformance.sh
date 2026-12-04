@@ -6,6 +6,8 @@
 #   e.g. scripts/conformance.sh --tags required
 #        scripts/conformance.sh -n 1-20
 #        BUILD=0 scripts/conformance.sh        # skip rebuilding the uberjar
+#        RUNNER_ARGS="--container-engine apptainer" scripts/conformance.sh --tags docker
+#                                              # extra cwl-runner flags (word-split)
 #
 # Requirements: python3 + `pip install cwltest`, Java, Clojure CLI, git.
 #
@@ -54,7 +56,7 @@ cwltest --test conformance_tests.yaml \
         --tool "$repo/bin/cwl-runner" \
         -j "$jobs" --timeout "$timeout" \
         --junit-xml "$out/junit.xml" --badgedir "$out/badges" \
-        "$@" > "$out/cwltest.log" 2>&1
+        "$@" ${RUNNER_ARGS:+-- $RUNNER_ARGS} > "$out/cwltest.log" 2>&1
 status=$?
 set -e
 tail -1 "$out/cwltest.log"
