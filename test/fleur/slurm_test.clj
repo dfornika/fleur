@@ -108,6 +108,16 @@
           (is (= :oom (:reason r)))
           (is (= "FAILED" (:state r)))
           (is (< (- (System/currentTimeMillis) t0) 2500) "no wait for exitcodeReadTimeout")))
+      (testing "the wrapper's own time-limit guard: timed out to the second, SLURM --time as a backstop"
+        (let [t0 (System/currentTimeMillis)
+              task (make-task ["sleep" "30"] :resources {:cores 1 :ram 100 :time-limit 1}
+                              :wrapper-time-limit 1)
+              r (result (ex/submit! exr task))]
+          (is (= :timeout (:reason r)))
+          (is (true? (:timed-out? r)))
+          (is (= 124 (:exit r)))
+          (is (< (- (System/currentTimeMillis) t0) 8000))
+          (is (str/includes? (slurp (wd/path (:dir task) :command-run)) "#SBATCH --time=00:02:00"))))
       (testing "NODE_FAIL and PREEMPTED"
         (is (= :node-fail (:reason (result (ex/submit! exr (killer "NODE_FAIL"))))))
         (is (= :preempted (:reason (result (ex/submit! exr (killer "PREEMPTED")))))))

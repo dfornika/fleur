@@ -191,21 +191,29 @@ command_line_tool 194/195):
   commonwl.org, but the HTTPS proxy's self-signed certificate breaks the
   redirect); Fleur enables the network as required.
 
-## Phase 3: HPC (main deployment target)
-- **WP-APPTAINER**: Apptainer/Singularity runtime: `docker://` images pulled
-  into a SIF cache (`--singularity-cache`), `--bind` for inputs/outdir/tmpdir,
-  `--containall`/`--cleanenv`, `--pwd`, network isolation, `--nv` for GPUs.
-- **WP-SLURM**: SLURM executor: render `.command.run` with an `#SBATCH`
-  header (`--cpus-per-task`, `--mem`, `--time` from ResourceRequirement /
-  ToolTimeLimit; partition/account/qos from config), `sbatch --parsable`,
-  batched `squeue`/`sacct` polling, submission rate limiting and queue-size
-  caps, `scancel` on cancellation, exit-code retrieval via `.exitcode` on the
-  shared filesystem (with tolerance for NFS lag). Tests use a fake
-  `sbatch`/`squeue`/`sacct` shim; manual verification on a real cluster.
-- **WP-CONFIG**: config profiles in the spirit of `nextflow.config`
-  (YAML, `fleur.yml` in the project dir + `~/.fleur/config.yml`; `--profile`):
-  executor, queue limits, container runtime, per-step resource overrides by
-  step id/glob, retry policy (`maxRetries`, resource escalation on OOM/timeout).
+## Phase 3: HPC (main deployment target) ✅
+- ✅ **WP-APPTAINER**: Apptainer/Singularity runtime (`fleur.apptainer`):
+  `docker://` images pulled once into a SIF cache (`container.apptainer.cacheDir`;
+  lock + atomic rename; retries with backoff; docker-daemon fallback),
+  `--bind`/`--mount` for the engine-neutral mount plan, `--containall`/
+  `--cleanenv`, `--home`/`--pwd`, env via `APPTAINERENV_*`,
+  `--net --network none` (unprivileged) without NetworkAccess, `--nv` for GPUs.
+- ✅ **WP-SLURM**: SLURM executor (`fleur.executor.slurm`): `#SBATCH` header
+  (`--cpus-per-task`, `--mem`, `--time`, `--gres`, partition/account/qos/
+  clusterOptions), `sbatch --parsable` with queue-size cap, rate limit and
+  retries; one batched `squeue -t all` poller with `sacct`/`scontrol`
+  fallbacks; `.exitcode` with NFS-lag tolerance; kill reasons for retries
+  (OOM, TIMEOUT, NODE_FAIL, PREEMPTED; slurmstepd log messages); `scancel` on
+  cancel/shutdown/Ctrl-C; ToolTimeLimit enforced in the wrapper. Tested with
+  fake shims and on a real single-node SLURM (`scripts/dev-slurm.sh`); still
+  to verify on a production cluster.
+- ✅ **WP-CONFIG**: `fleur.config`: `~/.fleur/config.yml`, `./fleur.yml`, `-c`,
+  `-p` profiles, validated with key paths and hints; executor, SLURM
+  settings, container engine, per-step settings by glob, retry policy
+  (`maxRetries`, `retryOn`, memory/time escalation with caps) implemented in
+  `fleur.task` for every executor. Docs: `docs/config.md`, `docs/slurm.md`.
+- Later: `fleur.yml` env-var expansion; site profiles; job arrays for big
+  scatters; per-task `sacct` resource usage in a trace file (Phase 4).
 
 ## Phase 4: UX
 - `fleur run` CLI (keep `cwl-runner` compatibility for conformance).

@@ -54,7 +54,8 @@
    State:
      {:total-steps n :completed k :run-start ms :depth d :done? bool
       :running {key {:step :class :scatter {:done :n} :start ms}}
-      :order   [key ...]}                 ; running steps, in start order
+      :order   [key ...]                  ; running steps, in start order
+      :jobs    {workdir :pending|:running}} ; batch-scheduler jobs (SLURM)
    Several steps may run at once (dataflow scheduling). Nested sub-workflows add
    their steps to `:total-steps`; the run is done when the outermost workflow
    finishes."
@@ -83,6 +84,8 @@
                              state)
       (::step-done
        ::step-skipped)   (-> state (update :completed (fnil inc 0)) drop-step)
+      ::task-state       (assoc-in state [:jobs (:workdir d)] (:state d))
+      ::task-done        (update state :jobs dissoc (:workdir d))
       ::workflow-done    (let [depth (dec (:depth state 1))]
                            (if (pos? depth)
                              (assoc state :depth depth)
@@ -108,7 +111,12 @@
         total   (:total-steps state)
         done    (:completed state 0)
         running (keep (:running state) (:order state))
-        tasks   (fn [scatter] (str "tasks " (:done scatter) "/" (:n scatter)))]
+        tasks   (fn [scatter] (str "tasks " (:done scatter) "/" (:n scatter)))
+        ;; batch-scheduler jobs (SLURM): how many wait in the queue / run
+        jobs    (vals (:jobs state))
+        queue   (when (seq jobs)
+                  (let [f (frequencies jobs)]
+                    (str "jobs: " (get f :pending 0) " pending · " (get f :running 0) " running")))]
     (case (count running)
       0 nil
       1 (let [{:keys [step scatter]} (first running)
@@ -116,14 +124,16 @@
               parts (cond-> [frame (str step)]
                       scatter (conj (tasks scatter))
                       true    (conj (str idx (when total (str "/" total)) " steps"))
+                      queue   (conj queue)
                       true    (conj (fmt-elapsed elapsed)))]
           (str "[fleur] " (str/join "   " parts)))
       (let [shown (take max-live-steps running)
             more  (- (count running) (count shown))
-            head  (str "[fleur] " (str/join "   " [frame
-                                                   (str done (when total (str "/" total)) " steps done")
-                                                   (str (count running) " running")
-                                                   (fmt-elapsed elapsed)]))
+            head  (str "[fleur] " (str/join "   " (cond-> [frame
+                                                              (str done (when total (str "/" total)) " steps done")
+                                                              (str (count running) " running")]
+                                                       queue (conj queue)
+                                                       true  (conj (fmt-elapsed elapsed)))))
             line  (fn [{:keys [step scatter start]}]
                     (str "[fleur]     ▸ "
                          (str/join "   " (cond-> [(str step)]

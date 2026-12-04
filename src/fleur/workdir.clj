@@ -45,6 +45,7 @@
    :stderr      ".command.err"
    :log         ".command.log"
    :exitcode    ".exitcode"
+   :timedout    ".timedout"
    :task        ".task.edn"
    :outputs     ".outputs.edn"
    :outdir      "out"
@@ -143,9 +144,14 @@
    - writes the exit status to `.exitcode` (atomically, via a temp file) and
      exits with it.
 
+   With `:wrapper-time-limit` (seconds; set for non-local executors, see
+   `fleur.task/build`) the command runs under `timeout -k 10 <secs>`, so a
+   ToolTimeLimit is honoured to the second wherever the wrapper runs; a
+   time-out leaves exit 124 plus a `.timedout` marker.
+
    `container-argv` is the full container invocation (prefix + tool argv), as
    produced by `fleur.container/wrap-argv`, or nil for local execution."
-  [{:keys [dir label hash env stdin stdout stderr]} container-argv]
+  [{:keys [dir label hash env stdin stdout stderr wrapper-time-limit]} container-argv]
   (str "#!/bin/bash\n"
        "# fleur task wrapper: " label "\n"
        "# hash: " hash "\n"
@@ -155,6 +161,8 @@
        (when (and (nil? container-argv) (seq env))
          (apply str (for [[k v] (sort-by key env)]
                       (str "export " k "=" (shell-quote v) "\n"))))
+       (when wrapper-time-limit
+         (str "timeout -k 10 " (long wrapper-time-limit) " "))
        (if container-argv
          (quote-argv container-argv)
          (str "/bin/bash " (in-dir (:command-sh file-names))))
@@ -163,6 +171,8 @@
        " 2> " (if stderr (in-dir (str "out/" stderr)) (in-dir (:stderr file-names)))
        "\n"
        "code=$?\n"
+       (when wrapper-time-limit
+         (str "if [ \"$code\" -eq 124 ] && [ \"$SECONDS\" -ge " (long wrapper-time-limit) " ]; then : > \"$task_dir\"/.timedout; fi\n"))
        "printf '%s\\n' \"$code\" > \"$task_dir\"/.exitcode.tmp && mv -f \"$task_dir\"/.exitcode.tmp \"$task_dir\"/.exitcode\n"
        "exit $code\n"))
 
@@ -196,7 +206,7 @@
    (`--gres=gpu:N`), and `partition`/`account`/`qos` plus extra
    `clusterOptions` (all on one line, so `-C avx2`-style pairs work).
    `opts`: `{:job-name :partition :account :qos :clusterOptions [..]}`."
-  [{:keys [dir resources]} {:keys [job-name partition account qos clusterOptions]}]
+  [{:keys [dir resources wrapper-time-limit]} {:keys [job-name partition account qos clusterOptions]}]
   (let [{:keys [cores ram time-limit gpus]} resources
         line #(str "#SBATCH " % "\n")
         ;; '%' is a filename pattern character in --output/--error
@@ -207,7 +217,12 @@
          (line (str "--error=" log))
          (line (str "--cpus-per-task=" (max 1 (long (Math/ceil (double (or cores 1)))))))
          (when ram (line (str "--mem=" (max 1 (long (Math/ceil (double ram)))) "M")))
-         (when (and time-limit (pos? time-limit)) (line (str "--time=" (slurm-time time-limit))))
+         (when (and time-limit (pos? time-limit))
+           ;; with the wrapper's own timeout guard, SLURM's limit is only the
+           ;; backstop: a little above it (SLURM enforces it to ~a minute)
+           (line (str "--time=" (slurm-time (if wrapper-time-limit
+                                               (+ time-limit (max 60 (* 0.1 time-limit)))
+                                               time-limit)))))
          (when (and gpus (pos? gpus)) (line (str "--gres=gpu:" gpus)))
          (when partition (line (str "--partition=" partition)))
          (when account (line (str "--account=" account)))

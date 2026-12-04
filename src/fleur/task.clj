@@ -395,7 +395,14 @@
                       :success-codes (vec (or (seq (:successCodes tool)) [0]))
                       :runtime runtime}
                (executor-opts (:step adj)) (assoc :executor-opts (executor-opts (:step adj))))
-        res #(adjusted-resources (resources tool % js?) runtime adj)]
+        res #(adjusted-resources (resources tool % js?) runtime adj)
+        ;; non-local executors: the wrapper enforces the time limit itself
+        ;; (the local executor kills the task at the limit from the JVM)
+        guard-time (fn [t]
+                     (let [limit (get-in t [:resources :time-limit])]
+                       (cond-> t
+                         (and limit (pos? limit) (not= :local (or (:executor-kind run) :local)))
+                         (assoc :wrapper-time-limit (long (Math/ceil (double limit)))))))]
     (if req
       (let [spec (cond-> (container/plan tool req host-out host-tmp opts)
                    (= :apptainer (:container-engine opts))
@@ -424,7 +431,7 @@
                    ;; GPUs requested: the engine exposes them (apptainer --nv)
                    (:gpus (res c-ctx)) (assoc :gpus (:gpus (res c-ctx))))
             argv (vec (:commandLine built))
-            task (keyed
+            task (guard-time (keyed
                   (assoc base
                         :argv argv
                         :env env
@@ -436,7 +443,7 @@
                         :kill-argv (container/kill-argv spec)
                         :resources (res c-ctx)
                         :inputs (input-values tool)
-                        :staged (vec (sort (.list (io/file host-out))))))
+                        :staged (vec (sort (.list (io/file host-out)))))))
             cargv (container/wrap-argv spec argv)]
         (wd/write! task cargv)
         ;; cwl.output.json may name container paths: map them back to out/
@@ -451,7 +458,7 @@
             ctx (clt/evaluation-context tool runtime)
             built (clt/build-command-line tool ctx)
             env (merge (clt/cwl-env runtime) (clt/env-vars tool ctx js?))
-            task (keyed
+            task (guard-time (keyed
                   (assoc base
                         :argv (vec (:commandLine built))
                         :env env
@@ -461,7 +468,7 @@
                         :container nil
                         :resources (res ctx)
                         :inputs (input-values tool)
-                        :staged (vec (sort (.list (io/file host-out))))))]
+                        :staged (vec (sort (.list (io/file host-out)))))))]
         (wd/write! task nil)
         {:task task :tool built :context ctx :container-argv nil}))))
 

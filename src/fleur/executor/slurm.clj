@@ -434,7 +434,9 @@
             :else
             (let [t (now)
                   {:keys [exit state missing-exitcode? log-reason]} result
+                  wrapper-timeout? (and (= 124 exit) (.exists (io/file (wd/path (:dir task) :timedout))))
                   reason (cond
+                           wrapper-timeout? :timeout
                            log-reason log-reason
                            missing-exitcode? :missing-exitcode
                            (and exit (zero? exit)) nil
