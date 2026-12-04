@@ -102,6 +102,12 @@
         (let [r (result (ex/submit! exr (killer "TIMEOUT")))]
           (is (= :timeout (:reason r)))
           (is (true? (:timed-out? r)))))
+      (testing "a bare FAILED with slurmstepd's memory-limit message in the job log: :oom, promptly"
+        (let [t0 (System/currentTimeMillis)
+              r (result (ex/submit! exr (make-task ["sh" "-c" "echo 'slurmstepd-n1: error: Exceeded job memory limit' >> ../.command.log; kill -9 $PPID"])))]
+          (is (= :oom (:reason r)))
+          (is (= "FAILED" (:state r)))
+          (is (< (- (System/currentTimeMillis) t0) 2500) "no wait for exitcodeReadTimeout")))
       (testing "NODE_FAIL and PREEMPTED"
         (is (= :node-fail (:reason (result (ex/submit! exr (killer "NODE_FAIL"))))))
         (is (= :preempted (:reason (result (ex/submit! exr (killer "PREEMPTED")))))))
@@ -214,6 +220,8 @@
   (is (= {"12" {:state "OUT_OF_MEMORY" :exit 137} "13" {:state "CANCELLED" :exit 143}
           "14" {:state "FAILED" :exit 2}}
          (slurm/parse-sacct "12|OUT_OF_MEMORY|0:9\n12.batch|OUT_OF_MEMORY|0:9\n13|CANCELLED by 1000|0:15\n14|FAILED|2:0\n")))
+  (is (= :timeout (slurm/stepd-kill-reason "slurmstepd: error: *** JOB 5 ON n1 CANCELLED AT 2026-01-01T00:00:00 DUE TO TIME LIMIT ***")))
+  (is (nil? (slurm/stepd-kill-reason "all good")))
   (is (= {:state "TIMEOUT" :exit 143}
          (slurm/parse-scontrol "JobId=5 JobName=x JobState=TIMEOUT Reason=TimeLimit ExitCode=0:15"))))
 

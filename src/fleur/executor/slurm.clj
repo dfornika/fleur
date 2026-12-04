@@ -110,6 +110,21 @@
    "REVOKED" :killed
    "FAILED" :failed})
 
+(def ^:private stepd-kill-patterns
+  "slurmstepd messages in the job's output (`.command.log`) that say why SLURM
+   killed it — the only clue when the final state is a bare FAILED/CANCELLED
+   (e.g. memory enforced by polling without cgroups)."
+  [[#"(?i)exceeded (job|step) memory limit|oom[- ]kill|out[- ]of[- ]memory" :oom]
+   [#"DUE TO TIME LIMIT" :timeout]
+   [#"DUE TO NODE FAILURE" :node-fail]
+   [#"DUE TO PREEMPTION" :preempted]])
+
+(defn stepd-kill-reason
+  "The kill reason found in slurmstepd messages in `log` (a string), or nil."
+  [log]
+  (when log
+    (some (fn [[re reason]] (when (re-find re log) reason)) stepd-kill-patterns)))
+
 (defn normalize-state
   "`CANCELLED by 1000`, `CANCELLED+`, `out_of_memory` -> `CANCELLED`, ...;
    nil for blank."
@@ -388,6 +403,13 @@
                 (and final (not (#{"COMPLETED" "FAILED"} final)))
                 (finish! this id {:state final :exit (:exit info)})
 
+                ;; FAILED without .exitcode, and slurmstepd said why it killed it
+                (and final (not= "COMPLETED" final)
+                     (stepd-kill-reason (wd/read-tail (wd/path (:dir (:task j)) :log) 50)))
+                (finish! this id {:state final :exit (or (:final-exit j) (:exit info))
+                                  :log-reason (stepd-kill-reason
+                                               (wd/read-tail (wd/path (:dir (:task j)) :log) 50))})
+
                 (> (- t (:left-ms j t)) (* 1000 (:exitcodeReadTimeout cfg)))
                 (finish! this id {:state final :exit (or (:final-exit j) (:exit info))
                                   :missing-exitcode? true})
@@ -411,14 +433,17 @@
 
             :else
             (let [t (now)
-                  {:keys [exit state missing-exitcode?]} result
+                  {:keys [exit state missing-exitcode? log-reason]} result
                   reason (cond
+                           log-reason log-reason
                            missing-exitcode? :missing-exitcode
                            (and exit (zero? exit)) nil
                            :else (get failure-reasons state (when (nil? exit) :killed)))
                   start (or (:start-ms j) (:submitted-ms j) t)]
               (.complete fut (cond-> {:task-id id
                                       :exit (cond
+                                              (and log-reason (or (nil? exit) (zero? exit)))
+                                              (if (= :oom log-reason) 137 -1)
                                               missing-exitcode? -1
                                               exit exit
                                               (= :oom reason) 137
