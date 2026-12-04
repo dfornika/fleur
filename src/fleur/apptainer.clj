@@ -24,10 +24,12 @@
    DockerRequirement's output directory, tmpdir at `/tmp`):
 
      env APPTAINERENV_VAR=value ... \\
-       apptainer exec --containall --cleanenv --home <host-out>:<outdir> \\
+       apptainer run|exec --containall --cleanenv --home <host-out>:<outdir> \\
          --pwd <outdir> --bind host:container[:ro] ... \\
          [--net --network none] [--nv] <runOptions> <sif> <argv>
 
+   - `apptainer run` for Docker-derived images (ENTRYPOINT/CMD honoured as
+     `docker run` does), `apptainer exec` for native Apptainer images.
    - `--containall` (= --contain --cleanenv --ipc --pid): no host $HOME, /tmp
      or environment leaks into the tool; `--cleanenv` is kept explicit so it
      survives `containall: false`.
@@ -254,12 +256,25 @@
                                (= mode "ro") (conj "ro")))]
     ["--bind" (str host ":" container (when (= mode "ro") ":ro"))]))
 
+(defn action
+  "`run` for an image converted from Docker (its runscript is the image's
+   ENTRYPOINT/CMD, and arguments replace CMD — exactly `docker run`
+   semantics, which CWL's DockerRequirement assumes), `exec` for native
+   Apptainer images (a local `.sif`, `library://`, `oras://`, `shub://`),
+   whose runscript may be anything."
+  [image]
+  (let [uri (when (string? image) (image-uri image))]
+    (if (and uri (not (sif-file? image))
+             (re-find #"^(docker|docker-archive|docker-daemon|oci|oci-archive):" uri))
+      "run"
+      "exec")))
+
 (defn exec-argv
   "The full `apptainer exec` invocation for `spec` (a container plan, see
    `fleur.container`, with `:sif`, `:binary` and `:engine-opts` from
    `prepare!`) running `argv`. Pure."
   [spec argv]
-  (let [{:keys [binary sif mounts workdir outdir env network? gpus]} spec
+  (let [{:keys [binary sif mounts workdir outdir env network? gpus image]} spec
         {:keys [containall cleanenv runOptions binds network nv]
          :or {containall true cleanenv true network :isolate nv :auto}} (:engine-opts spec)
         home (get env "HOME")
@@ -273,7 +288,7 @@
     (vec (concat
           (when (seq env)
             (cons "env" (map (fn [[k v]] (str prefix k "=" v)) (sort-by key env))))
-          [binary "exec"]
+          [binary (action image)]
           (when containall ["--containall"])
           (when cleanenv ["--cleanenv"])
           (if home-mount

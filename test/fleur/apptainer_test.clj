@@ -83,7 +83,7 @@
 (deftest exec-argv-test
   (testing "the default invocation: contained, clean env, HOME via --home, binds, no network"
     (is (= ["env" "APPTAINERENV_TMPDIR=/tmp" "APPTAINERENV_X=a,b c"
-            "apptainer" "exec" "--containall" "--cleanenv"
+            "apptainer" "run" "--containall" "--cleanenv"
             "--home" "/w/ab/cd/out:/var/spool/cwl"
             "--pwd" "/var/spool/cwl"
             "--bind" "/data/in.txt:/var/lib/cwl/inputs/0/in.txt:ro"
@@ -106,6 +106,11 @@
     (is (not (some #{"--net"} (container/wrap-argv (assoc spec :engine-opts {:network :host}) ["true"]))))
     (is (some #{"--nv"} (container/wrap-argv (assoc spec :engine-opts {:nv :always}) ["true"])))
     (is (not (some #{"--nv"} (container/wrap-argv (assoc spec :gpus 2 :engine-opts {:nv :never}) ["true"])))))
+  (testing "run (docker ENTRYPOINT/CMD semantics) for docker images, exec for native ones"
+    (is (= "run" (app/action "debian:stable-slim")))
+    (is (= "run" (app/action "docker://debian:stable-slim")))
+    (is (= "exec" (app/action "library://alpine:3.18")))
+    (is (= "exec" (app/action "oras://ghcr.io/x/y:1"))))
   (testing "paths with ':' or ',' use --mount"
     (is (= ["--mount" "type=bind,\"source=/d/a,b:c\",destination=/var/lib/cwl/inputs/0/a,ro"]
            (app/mount-args {:host "/d/a,b:c" :container "/var/lib/cwl/inputs/0/a" :mode "ro"})))))
