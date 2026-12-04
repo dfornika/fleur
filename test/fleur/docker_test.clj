@@ -87,8 +87,8 @@
 (deftest docker-run-argv-test
   (testing "assembles docker run with mounts, workdir, image and command"
     (is (= ["docker" "run" "--rm" "-i"
-            "-v" "/h/in:/c/in:ro"
-            "-v" "/h/out:/var/spool/cwl"
+            "--mount" "type=bind,source=/h/in,target=/c/in,readonly"
+            "--mount" "type=bind,source=/h/out,target=/var/spool/cwl"
             "-w" "/var/spool/cwl" "busybox:latest"
             "cat" "/c/in"]
            (docker/docker-run-argv
@@ -100,14 +100,20 @@
 
   (testing ":user and :network opts add --user and --network before the mounts"
     (is (= ["docker" "run" "--rm" "-i" "--user" "1000:1000" "--network" "none"
-            "-v" "/h/out:/var/spool/cwl"
+            "--mount" "type=bind,source=/h/out,target=/var/spool/cwl"
             "-w" "/var/spool/cwl" "img" "true"]
            (docker/docker-run-argv
             "img"
             [{:host "/h/out" :container "/var/spool/cwl" :mode "rw"}]
             "/var/spool/cwl"
             ["true"]
-            {:user "1000:1000" :network "none"})))))
+            {:user "1000:1000" :network "none"}))))
+
+  (testing "paths with colons and commas survive --mount"
+    (is (= "type=bind,source=/h/a:b,target=/c/a:b,readonly"
+           (docker/mount-arg {:host "/h/a:b" :container "/c/a:b" :mode "ro"})))
+    (is (= "type=bind,\"source=/h/a,b\",target=/c"
+           (docker/mount-arg {:host "/h/a,b" :container "/c" :mode "rw"})))))
 
 (deftest current-user-test
   (testing "returns a uid:gid string"

@@ -176,8 +176,22 @@
 ;;; docker run argv
 ;;; ---------------------------------------------------------------------------
 
-(defn- volume-arg [{:keys [host container mode]}]
-  (str host ":" container (when (= mode "ro") ":ro")))
+(defn- mount-field
+  "One `key=value` field of a `--mount` spec. The spec is CSV: a field holding
+   a comma or double quote is quoted (embedded quotes doubled)."
+  [k v]
+  (let [f (str k "=" v)]
+    (if (re-find #"[,\"]" f)
+      (str "\"" (str/replace f "\"" "\"\"") "\"")
+      f)))
+
+(defn mount-arg
+  "The `docker run --mount` value for a planned mount `{:host :container
+   :mode}`: a bind mount, read-only for mode \"ro\". Unlike `-v host:ctr`,
+   this handles paths containing `:`."
+  [{:keys [host container mode]}]
+  (str/join "," (cond-> ["type=bind" (mount-field "source" host) (mount-field "target" container)]
+                  (= mode "ro") (conj "readonly"))))
 
 (defn docker-run-argv
   "Assemble the `docker run` argv wrapping `command` (a seq of tokens): remove
@@ -193,6 +207,6 @@
                 (when user ["--user" user])
                 (when network ["--network" network])
                 (mapcat (fn [[k v]] ["--env" (str k "=" v)]) (sort-by key env))
-                (mapcat (fn [m] ["-v" (volume-arg m)]) mounts)
+                (mapcat (fn [m] ["--mount" (mount-arg m)]) mounts)
                 ["-w" workdir image]
                 command))))

@@ -222,3 +222,68 @@
   (is (= {:class "File" :path "/x" :format "http://edamontology.org/format_1929"}
          (stg/expand-formats {:class "File" :path "/x" :format "edam:format_1929"}
                              {"edam" "http://edamontology.org/"}))))
+
+;;; ---------------------------------------------------------------------------
+;;; Renamed inputs, secondaryFiles layout, InplaceUpdate, absolute entrynames
+;;; ---------------------------------------------------------------------------
+
+(deftest explicit-basename-kept-test
+  (with-temp-dir
+    (fn [dir]
+      (spit (io/file dir "whale.txt") "x")
+      (let [f (stg/resolve-file (str dir) {:class "File" :location "whale.txt" :basename "badger.txt"})]
+        (is (= "badger.txt" (:basename f)))
+        (is (= ["badger" ".txt"] [(:nameroot f) (:nameext f)]))
+        (is (= (.getPath (io/file dir "whale.txt")) (:path f)))))))
+
+(deftest stage-renamed-inputs-test
+  (with-temp-dir
+    (fn [dir]
+      (spit (io/file dir "a.txt") "a")
+      (.mkdirs (io/file dir "sub" "testdir"))
+      (spit (io/file dir "sub" "idx") "i")
+      (let [res #(stg/resolve-file (str dir) %)
+            plain (res {:class "File" :location "a.txt"})
+            renamed (res {:class "File" :location "a.txt" :basename "b.txt"})
+            with-sf (res {:class "File" :location "a.txt"
+                          :secondaryFiles [{:class "File" :location "sub/idx"}
+                                           {:class "Directory" :location "sub/testdir" :basename "xdir"}]})
+            in-dir (io/file dir "in")]
+        (is (not (stg/needs-staging? plain)))
+        (is (stg/needs-staging? renamed))
+        (is (stg/needs-staging? with-sf))
+        (let [tool (stg/stage-renamed-inputs! {:inputs {:p {:value plain}
+                                                        :r {:value renamed}
+                                                        :s {:value [with-sf]}}}
+                                              (str in-dir))
+              r (get-in tool [:inputs :r :value])
+              s (get-in tool [:inputs :s :value 0])]
+          (is (= plain (get-in tool [:inputs :p :value])) "in-place inputs are untouched")
+          (is (= "b.txt" (.getName (io/file (:path r)))))
+          (is (= "a" (slurp (:path r))))
+          (is (= (:dirname s) (.getParent (io/file (:path (first (:secondaryFiles s)))))))
+          (is (= ["idx" "xdir"] (mapv #(.getName (io/file (:path %))) (:secondaryFiles s))))
+          (is (.isDirectory (io/file (:dirname s) "xdir"))))))))
+
+(deftest iwd-inplace-and-absolute-test
+  (with-temp-dir
+    (fn [dir]
+      (let [src (io/file dir "data.txt")
+            out (doto (io/file dir "out") .mkdirs)
+            abs (io/file dir "abs")
+            f {:class "File" :path (.getPath src)}]
+        (spit src "1")
+        (testing "InplaceUpdate: a writable entry is a symlink to the original"
+          (let [tool {:requirements {:InitialWorkDirRequirement {:listing [{:entry f :writable true}]}
+                                     :InplaceUpdateRequirement {:inplaceUpdate true}}}]
+            (stg/initial-work-dir! tool (str out))
+            (is (Files/isSymbolicLink (.toPath (io/file out "data.txt"))))
+            (spit (io/file out "data.txt") "2")
+            (is (= "2" (slurp src)))))
+        (testing "an absolute entryname is staged under the absolute root and reported"
+          (let [tool {:requirements {:InitialWorkDirRequirement
+                                     {:listing [{:entry f :entryname "/mnt/x/in.txt"}]}}}
+                staged (stg/initial-work-dir! tool (str out) nil false (str abs))]
+            (is (= [{:host (.getPath (io/file abs "mnt/x/in.txt")) :container "/mnt/x/in.txt" :writable false}]
+                   (:fleur/absolute-entries (meta staged))))
+            (is (= "2" (slurp (io/file abs "mnt/x/in.txt"))))))))))

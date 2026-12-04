@@ -145,7 +145,7 @@
   (testing "scattering one input runs the step per element and gathers an array"
     (let [w {:class "Workflow"
              :requirements [{:class "InlineJavascriptRequirement"}]
-             :inputs {:numbers {:type "int[]"}}
+             :inputs {:numbers {:type "Any"}}
              :outputs {:doubled {:type "int[]" :outputSource "double/out"}}
              :steps {:double {:in {:n {:source "numbers"}} :out [:out] :scatter [:n]
                               :run (et-step "${ return {out: inputs.n * 2}; }")}}}]
@@ -153,7 +153,7 @@
   (testing "an empty scatter input yields an empty output array (no jobs run)"
     (let [w {:class "Workflow"
              :requirements [{:class "InlineJavascriptRequirement"}]
-             :inputs {:numbers {:type "int[]"}}
+             :inputs {:numbers {:type "Any"}}
              :outputs {:doubled {:type "int[]" :outputSource "double/out"}}
              :steps {:double {:in {:n {:source "numbers"}} :out [:out] :scatter [:n]
                               :run (et-step "${ return {out: inputs.n * 2}; }")}}}]
@@ -163,7 +163,7 @@
   (testing "a scattered input's valueFrom is evaluated per element (self = element)"
     (let [w {:class "Workflow"
              :requirements [{:class "InlineJavascriptRequirement"}]
-             :inputs {:numbers {:type "int[]"}}
+             :inputs {:numbers {:type "Any"}}
              :outputs {:out {:type "int[]" :outputSource "ten/out"}}
              :steps {:ten {:in {:n {:source "numbers" :valueFrom "$(self * 10)"}}
                            :out [:out] :scatter [:n]
@@ -194,12 +194,12 @@
   (testing "a missing or non-array scattered input is a fatal error, not empty output"
     (let [w {:class "Workflow"
              :requirements [{:class "InlineJavascriptRequirement"}]
-             :inputs {:numbers {:type "int[]"}}
+             :inputs {:numbers {:type "Any"}}
              :outputs {:doubled {:type "int[]" :outputSource "double/out"}}
              :steps {:double {:in {:n {:source "numbers"}} :out [:out] :scatter [:n]
                               :run (et-step "${ return {out: inputs.n * 2}; }")}}}]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"must be an array"
-                            (wf/run w {})))                      ; missing -> nil
+                            (wf/run (assoc-in w [:inputs :numbers :type] ["null" "Any"]) {})))  ; missing -> nil
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"must be an array"
                             (wf/run w {:numbers 5}))))))          ; scalar
 
@@ -231,7 +231,7 @@
   (testing "when is evaluated per scatter job; skipped jobs are null in the array"
     (let [w {:class "Workflow"
              :requirements [{:class "InlineJavascriptRequirement"}]
-             :inputs {:numbers {:type "int[]"}}
+             :inputs {:numbers {:type "Any"}}
              :outputs {:doubled {:type "int[]" :outputSource "double/out"}}
              :steps {:double {:in {:n {:source "numbers"}} :out [:out] :scatter [:n]
                               :when "$(inputs.n > 2)"

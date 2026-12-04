@@ -388,7 +388,10 @@
                        (when (instance? java.util.Map ns)
                          (into {} (map (fn [[k v]] [(str k) (str v)]) ns)))))]
     (cond-> (adapt loaded fragment)
-      (seq namespaces) (assoc :fleur/namespaces namespaces))))
+      (seq namespaces) (assoc :fleur/namespaces namespaces)
+      ;; ontologies (`$schemas`) may relate formats: see fleur.validate
+      (and (instance? java.util.Map doc) (.get ^java.util.Map doc "$schemas"))
+      (assoc :fleur/schemas true))))
 
 (defn cwljava-load-map
   "Preprocess an already-parsed CWL document map with cwljava."
