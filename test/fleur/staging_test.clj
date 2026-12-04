@@ -171,3 +171,54 @@
                                                  :basename "template.txt"}]}]}]
             (stg/initial-work-dir! tool (.getPath work))
             (is (= "template body" (slurp (io/file work "template.txt"))))))))))
+
+(deftest location-test
+  (testing "file URIs and relative locations are percent-decoded"
+    (is (= "/a b/c#d" (stg/location->path "file:///a%20b/c%23d")))
+    (is (= "A:Gln2Cys" (stg/location->path "A%3AGln2Cys"))))
+  (testing "paths become file:// URIs with unsafe characters escaped"
+    (is (= "file:///tmp/a%20b/c%23d" (stg/path->location "/tmp/a b/c#d")))))
+
+(deftest file-literal-test
+  (testing "a File literal (contents, no location) is materialized"
+    (let [f (stg/resolve-file "/" {:class "File" :basename "x.txt" :contents "hi"})]
+      (is (= "hi" (slurp (:path f))))
+      (is (= "x.txt" (:basename f)))
+      (is (= 2 (:size f)))))
+  (testing "a Directory literal is created with its listing"
+    (with-temp-dir
+      (fn [dir]
+        (spit (io/file dir "a.txt") "a")
+        (let [d (stg/resolve-file (.getPath dir)
+                                  {:class "Directory" :basename "d"
+                                   :listing [{:class "File" :path "a.txt"}
+                                             {:class "File" :basename "b.txt" :contents "b"}]})]
+          (is (= "d" (:basename d)))
+          (is (= #{"a.txt" "b.txt"} (set (map :basename (:listing d)))))
+          (is (= "a" (slurp (io/file (:path d) "a.txt")))))))))
+
+(deftest resolve-value-record-test
+  (testing "Files nested in record values are resolved"
+    (with-temp-dir
+      (fn [dir]
+        (spit (io/file dir "a.txt") "a")
+        (let [v (stg/resolve-value (.getPath dir) {:f1 {:class "File" :location "a.txt"}})]
+          (is (= (str (io/file dir "a.txt")) (get-in v [:f1 :path]))))))))
+
+(deftest finalize-output-test
+  (testing "final Files get checksum/size; Directories a deep listing; contents dropped"
+    (with-temp-dir
+      (fn [dir]
+        (.mkdirs (io/file dir "sub"))
+        (spit (io/file dir "sub" "x.txt") "x")
+        (let [out (stg/finalize-output
+                   {:d {:class "Directory" :path (.getPath dir)}
+                    :f {:class "File" :path (str (io/file dir "sub" "x.txt")) :contents "x"}})]
+          (is (= "sha1$11f6ad8ec52a2984abaafd7c3b516503785c2072" (get-in out [:f :checksum])))
+          (is (not (contains? (:f out) :contents)))
+          (is (= "x.txt" (get-in out [:d :listing 0 :listing 0 :basename]))))))))
+
+(deftest expand-formats-test
+  (is (= {:class "File" :path "/x" :format "http://edamontology.org/format_1929"}
+         (stg/expand-formats {:class "File" :path "/x" :format "edam:format_1929"}
+                             {"edam" "http://edamontology.org/"}))))

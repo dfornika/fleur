@@ -29,26 +29,37 @@
       [(subs basename 0 i) (subs basename i)]
       [basename ""])))
 
+(defn- percent-decode
+  "Decode %XX escapes (UTF-8) in a URI path, leaving `+` alone."
+  [^String s]
+  (if (str/includes? s "%")
+    (try (java.net.URLDecoder/decode (str/replace s "+" "%2B") "UTF-8")
+         (catch Exception _ s))
+    s))
+
 (defn location->path
-  "A local filesystem path for a CWL `location`: `file://` URIs (and the
-   `file:/x` form) are decoded (percent-escapes included); anything else is
-   returned as is."
+  "A local filesystem path for a CWL `location`. A location is a URI: `file://`
+   URIs (and the `file:/x` form) become their path, and a relative location
+   is percent-decoded (`A%3AB` -> `A:B`)."
   [s]
   (cond
     (not (string? s)) s
     (.startsWith ^String s "file:")
     (try (.getPath (java.net.URI. s))
          (catch Exception _
-           (str/replace s #"^file:(//)?" "")))
-    :else s))
+           (percent-decode (str/replace s #"^file:(//)?" ""))))
+    :else (percent-decode s)))
 
-(def ^:private strip-file-uri location->path)
+(defn- strip-file-uri
+  "A path string with any `file:` URI prefix decoded away."
+  [s]
+  (if (and (string? s) (.startsWith ^String s "file:")) (location->path s) s))
 
 (defn path->location
   "A `file://` URI for an absolute local path (percent-encoding characters
    that are not legal in a URI path, such as spaces and `#`)."
   [path]
-  (.toString (java.net.URI. "file" nil (str path) nil)))
+  (str "file://" (.getRawPath (java.net.URI. "file" nil (str path) nil))))
 
 (defn sha1-checksum
   "CWL checksum string (`sha1$<hex>`) of a file's contents."
@@ -98,14 +109,19 @@
       (do (spit target (or (:contents obj) ""))
           (assoc obj :path (.getPath target)))
       (do (.mkdirs target)
-          (doseq [entry (:listing obj)]
-            (let [e (resolve-file base-dir entry)
-                  src (io/file (:path e))
-                  dest (io/file target (or (:basename entry) (:basename e) (.getName src)))]
-              (if (.isDirectory src)
-                (copy-tree! src dest)
-                (io/copy src dest))))
-          (-> obj (dissoc :listing) (assoc :path (.getPath target)))))))
+          (-> obj
+              (assoc :path (.getPath target))
+              (assoc :listing
+                     (vec (for [entry (:listing obj)]
+                            (let [e (resolve-file base-dir entry)
+                                  src (io/file (:path e))
+                                  dest (io/file target (or (:basename entry) (:basename e) (.getName src)))]
+                              (if (.isDirectory src)
+                                (copy-tree! src dest)
+                                (io/copy src dest))
+                              (-> e
+                                  (dissoc :location :dirname)
+                                  (assoc :path (.getPath dest) :basename (.getName dest))))))))))))
 
 (defn resolve-file
   "Absolutize a File/Directory object's `:path` (or `:location`, decoding
@@ -122,7 +138,7 @@
                        (or (contains? obj :contents) (contains? obj :listing)))
                 (materialize-literal! base-dir obj)
                 obj)
-          p (or (:path obj) (:location obj))
+          p (or (:path obj) (some-> (:location obj) location->path))
           abs (when p (absolutize base-dir p))
           f (when abs (io/file abs))
           bn (when f (.getName f))
@@ -138,12 +154,14 @@
         (:listing obj)          (update :listing #(mapv (partial resolve-file base-dir) %))))))
 
 (defn resolve-value
-  "Resolve every File/Directory in a value (scalar or array) to an absolute path
-   with populated metadata, relative to `base`. Non-File values pass through."
+  "Resolve every File/Directory in a value (scalar, array or record) to an
+   absolute path with populated metadata, relative to `base`. Non-File values
+   pass through."
   [base v]
   (cond
     (file-object? v) (resolve-file base v)
     (sequential? v)  (mapv #(resolve-value base %) v)
+    (map? v)         (into (empty v) (map (fn [[k x]] [k (resolve-value base x)]) v))
     :else            v))
 
 (defn resolve-inputs
@@ -354,3 +372,22 @@
     (map? v)         (into (empty v) (map (fn [[k x]] [k (finalize-output x)]) v))
     (sequential? v)  (mapv finalize-output v)
     :else            v))
+
+(defn expand-formats
+  "Expand namespace-prefixed `format` values (`edam:format_1929`) on the
+   File objects in an input value using the document's `$namespaces`
+   (`{\"edam\" \"http://edamontology.org/\"}`), as cwltool does for job inputs."
+  [v namespaces]
+  (if (empty? namespaces)
+    v
+    (let [expand (fn [fmt]
+                   (if-let [[_ prefix rest] (and (string? fmt) (re-matches #"([^:/]+):(.*)" fmt))]
+                     (if-let [base (get namespaces prefix)] (str base rest) fmt)
+                     fmt))]
+      (cond
+        (file-object? v) (cond-> v
+                           (:format v) (update :format expand)
+                           (:secondaryFiles v) (update :secondaryFiles #(mapv (fn [x] (expand-formats x namespaces)) %)))
+        (sequential? v)  (mapv #(expand-formats % namespaces) v)
+        (map? v)         (into (empty v) (map (fn [[k x]] [k (expand-formats x namespaces)]) v))
+        :else            v))))

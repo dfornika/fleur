@@ -78,10 +78,13 @@
 ;;; ---------------------------------------------------------------------------
 
 (def ^:private parameter-reference-re
-  #"[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*|\[(?:[0-9]+|'[^']*'|\"[^\"]*\")\])*")
+  #"\w+(?:\.\w+|\['(?:[^'\\]|\\.)*'\]|\[\"(?:[^\"\\]|\\.)*\"\]|\[[0-9]+\])*")
 
 (def ^:private segment-re
-  #"\.([a-zA-Z_][a-zA-Z0-9_]*)|\[([0-9]+)\]|\['([^']*)'\]|\[\"([^\"]*)\"\]")
+  #"\.(\w+)|\[([0-9]+)\]|\['((?:[^'\\]|\\.)*)'\]|\[\"((?:[^\"\\]|\\.)*)\"\]")
+
+(defn- unescape-quotes [s]
+  (-> s (str/replace "\\'" "'") (str/replace "\\\"" "\"")))
 
 (defn parse-parameter-reference
   "If `body` is a CWL parameter reference, return `[root & accessors]` where
@@ -89,13 +92,13 @@
   [body]
   (let [body (str/trim body)]
     (when (re-matches parameter-reference-re body)
-      (let [root (re-find #"^[a-zA-Z_][a-zA-Z0-9_]*" body)
+      (let [root (re-find #"^\w+" body)
             accessors (map (fn [[_ dot idx sq dq]]
                              (cond
                                dot dot
                                idx (Long/parseLong idx)
-                               sq  sq
-                               dq  dq))
+                               sq  (unescape-quotes sq)
+                               dq  (unescape-quotes dq)))
                            (re-seq segment-re body))]
         (into [root] accessors)))))
 
@@ -116,7 +119,9 @@
    e.g. {:inputs .. :self .. :runtime ..}). Missing fields yield nil (null)."
   [context accessors]
   (let [[root & more] accessors]
-    (reduce access (get context (keyword root)) more)))
+    (if (= "null" root)
+      nil
+      (reduce access (get context (keyword root)) more))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; JavaScript evaluation (Mozilla Rhino, ECMAScript 5.1+)

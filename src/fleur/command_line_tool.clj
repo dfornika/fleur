@@ -150,11 +150,13 @@
 ;;; ---------------------------------------------------------------------------
 
 (defn- eval-position
-  "A binding's `position`, evaluating an expression (with `self` = datum)."
-  [{:keys [context js?]} position datum]
+  "A binding's `position`, evaluating an expression (with `self` = datum).
+   With `allow-nil?` (used for `arguments`) a null result means 0."
+  [{:keys [context js?]} position datum & [allow-nil?]]
   (if (string? position)
     (if context
-      (let [r (expr/evaluate position (assoc context :self datum) {:js? js?})]
+      (let [r (expr/evaluate position (assoc context :self datum) {:js? js?})
+            r (if (and allow-nil? (nil? r)) 0 r)]
         (if (integer? r)
           r
           (throw (ex-info (str "'position' expressions must evaluate to an int, not "
@@ -336,7 +338,7 @@
                           (map? arg)
                           (let [p (:position arg)
                                 p (if (string? p)
-                                    (or (eval-position env p nil) 0)
+                                    (eval-position env p nil true)
                                     (or p 0))]
                             (assoc arg :position [p i]))
 

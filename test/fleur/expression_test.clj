@@ -123,3 +123,22 @@
   (is (false? (expr/contains-expression? "no expressions here")))
   (is (false? (expr/contains-expression? "\\$(escaped)")))
   (is (false? (expr/contains-expression? 42))))
+
+(deftest js-object-literal-expression-test
+  (testing "$(...) is evaluated as an expression, so an object literal works"
+    (is (= {:output 42}
+           (expr/evaluate "$({'output': parseInt('42')})" {} {:js? true})))))
+
+(deftest expression-lib-test
+  (testing "expressionLib definitions are available to expressions"
+    (is (= 6 (expr/evaluate "$(triple(2))"
+                            {:fleur/expression-lib ["function triple(x) { return 3 * x; }"]}
+                            {:js? true})))))
+
+(deftest parameter-reference-escapes-test
+  (testing "escaped quotes in bracketed keys, null, and array .length"
+    (let [ctx {:inputs {:bar {(keyword "b'az") 1 (keyword "b\"az") 2} :xs [1 2 3]}}]
+      (is (= 1 (expr/evaluate "$(inputs.bar['b\\'az'])" ctx)))
+      (is (= 2 (expr/evaluate "$(inputs.bar[\"b\\\"az\"])" ctx)))
+      (is (nil? (expr/evaluate "$(null)" ctx)))
+      (is (= 3 (expr/evaluate "$(inputs.xs.length)" ctx))))))
