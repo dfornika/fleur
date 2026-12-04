@@ -182,13 +182,15 @@
 (defn docker-run-argv
   "Assemble the `docker run` argv wrapping `command` (a seq of tokens): remove
    the container on exit, keep stdin open, bind each mount, set the working
-   directory, and use `image`. `opts` may set `:user` (--user <uid:gid>) and
-   `:network` (--network <value>, e.g. \"none\")."
+   directory, and use `image`. `opts` may set `:user` (--user <uid:gid>),
+   `:network` (--network <value>, e.g. \"none\") and `:env` (a map of
+   environment variables, passed as `-e NAME=value`)."
   ([image mounts workdir command] (docker-run-argv image mounts workdir command nil))
-  ([image mounts workdir command {:keys [user network]}]
+  ([image mounts workdir command {:keys [user network env]}]
    (vec (concat ["docker" "run" "--rm" "-i"]
                 (when user ["--user" user])
                 (when network ["--network" network])
+                (mapcat (fn [[k v]] ["-e" (str k "=" v)]) (sort env))
                 (mapcat (fn [m] ["-v" (volume-arg m)]) mounts)
                 ["-w" workdir image]
                 command))))

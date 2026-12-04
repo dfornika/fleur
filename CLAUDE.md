@@ -19,9 +19,16 @@ The codebase is organized into these namespaces:
   `cores`, `ram`, ...) exposed to expressions as `runtime.*`, honoring
   `ResourceRequirement`.
 - `fleur.staging`: Resolves input File/Directory paths to absolute locations
-  (populating CWL File metadata: `basename`, `dirname`, `nameroot`, `nameext`,
-  `size`), stages inputs into the working directory, and processes
-  `InitialWorkDirRequirement`.
+  (decoding `file://`/percent-encoded locations, materializing File/Directory
+  literals, populating CWL File metadata: `location`, `basename`, `dirname`,
+  `nameroot`, `nameext`, `size`), stages inputs into the working directory,
+  processes `InitialWorkDirRequirement`, and completes the final output object
+  (`finalize-output`: `file://` location, `size`, `sha1$` checksum, deep
+  Directory listing).
+- `fleur.types`: Helpers over CWL type definitions (primitive names, DSL
+  strings, schema maps, unions, `SchemaDefRequirement` named types): `kind`,
+  `matches?`, `select-member`, `record-fields`, ... Code should use these
+  rather than assume a type is a string/keyword.
 - `fleur.preprocess`: Backend-swappable CWL document preprocessing API. The
   default `:cwljava` backend uses the schema-salad-generated Java SDK (loaded
   reflectively) for full-fidelity loading — `$import`/`$graph`, identifier/link
@@ -242,16 +249,24 @@ it automatically yet — preprocess the document first, or write inputs in full
 form (`n: {type: int}`).
 
 ### Command-line building algorithm (CommandLineTool §4.1)
-This is the algorithm `build-command-line` implements:
+This is the algorithm `build-command-line` implements (a port of cwltool's
+`bind_input`/`generate_arg`, which is the tie-breaker for spec ambiguities):
 1. Collect `CommandLineBinding` objects from `arguments`; sort key `[position, i]`
-   where `i` is the index in the `arguments` list.
-2. Collect bindings from `inputs` (recursively for record/array/map types);
-   sort key is `[position, ...]` down to each leaf binding.
-3. Ties are broken by the field/parameter name of the leaf binding; **numeric
-   entries sort before strings** (so positioned `arguments` precede inputs on a tie).
-4. Sort all entries by their sort key.
+   where `i` is the index in the `arguments` list (`position` may be an
+   expression; null means 0).
+2. Collect bindings from `inputs` (recursively for record/array/union types);
+   sort key is `[position, name]`, with nested bindings (array items, record
+   fields) prefixed by their parent's key. A union binds against the first
+   member the value matches; an array schema's own `inputBinding` applies to
+   each item; `Any` is bound by the value's shape. Null inputs bind nothing
+   (even with `valueFrom`).
+3. Sort keys compare element-wise like cwltool: a shorter key first on a
+   common prefix, and an int/string pair compared as strings.
+4. `baseCommand` entries are bindings at position `[-1000000, i]`.
 5. Render each binding to tokens using the rules below.
-6. Prepend `baseCommand` (which may be a string or a list) to the front.
+6. Under `ShellCommandRequirement`, tokens are shell-quoted (unless the
+   binding has `shellQuote: false`), joined with spaces, and the command line
+   becomes `["/bin/sh" "-c" script]`.
 
 ### CommandLineBinding fields
 - `position` (default `0`): the primary sort key.
@@ -265,13 +280,13 @@ This is the algorithm `build-command-line` implements:
 ### Type → argument rules
 - **null**: add nothing.
 - **boolean**: if true add `prefix`; if false add nothing.
-- **string / number**: add `prefix` and the (decimal) value.
+- **string / number**: add `prefix` and the (decimal) value; floats never use
+  scientific notation.
 - **File / Directory**: add `prefix` and the value of `.path`.
 - **array**: with `itemSeparator`, add `prefix` + joined string; otherwise add
   `prefix` then recurse into each element; an empty array adds nothing.
-- **record/object**: recurse into fields that have an `inputBinding`, binding
-  each leaf field by its position (a top-level `prefix` on the record itself is
-  not yet emitted).
+- **record/object**: the record's own binding adds just its `prefix`; fields
+  with an `inputBinding` are bound recursively by their positions.
 
 ### Runtime notes
 - Values referenced as `$(...)` / `${...}` are **parameter references /
@@ -298,10 +313,29 @@ This is the algorithm `build-command-line` implements:
   defaults both to the current working directory (pass `:job-basedir`/`:basedir`
   to override). `run`'s `:stage-inputs?` copies inputs into the working dir;
   `InitialWorkDirRequirement` entries are always staged there.
+- **Outputs** (`bind-outputs`, a port of cwltool's `collect_output`): a
+  `cwl.output.json` written by the tool is the output object; otherwise globs
+  (Python-glob semantics, sorted) yield File/Directory objects with
+  `location`/`basename`/`nameroot`/`nameext`/`size`/`checksum`;
+  `loadContents`, `loadListing`, `outputEval` (with `runtime.exitCode`),
+  `secondaryFiles`, `format`, single-File unwrapping, optional nulls and
+  record-typed outputs follow cwltool. The CLI completes the final object
+  (`fleur.staging/finalize-output`) and drops File `contents`, as cwltool does.
+- **Inputs**: input `secondaryFiles` are discovered next to the primary File
+  (required ones must exist) for top-level processes; inside a workflow
+  (`:fleur/nested?` opt) only a File's own `secondaryFiles` listing counts.
+  Job `format` values using the document's `$namespaces` prefixes are expanded.
+- **InitialWorkDirRequirement** follows CWL v1.2/cwltool (expressions yielding
+  Files/Dirents/arrays/null, JSON-serialized non-string entries, entrynames in
+  subdirectories); entries are copied, and input Files staged this way are
+  re-pointed at the staged copy (`stg/remap-paths`).
 - **Done**: `loadContents` on File inputs (top-level or `inputBinding`, first
   64 KiB) and on output `outputBinding` (incl. `outputEval`); `EnvVarRequirement`
-  in local (non-Docker) execution.
-- **Not yet done**: symlink-vs-copy policy tuning; stdout/stderr are captured
+  in local (non-Docker) execution; `ShellCommandRequirement`;
+  `InlineJavascriptRequirement.expressionLib`.
+- **Not yet done**: absolute IWD entrynames under Docker; staging inputs
+  under their declared `basename` (and secondaryFiles next to them); output
+  type validation; symlink-vs-copy policy tuning; stdout/stderr are captured
   then written to file (no streaming/binary redirection); `EnvVarRequirement`
   under Docker (`docker run -e`).
 - Preprocessing (`$import`/`$include`, `$graph`, identifier and type-name

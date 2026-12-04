@@ -125,6 +125,14 @@
         (sequential? envdef) (into {} (map (fn [m] [(name (:envName m)) (ev (:envValue m))]) envdef))
         :else                {}))))
 
+(defn cwl-env
+  "The environment CWL defines for a tool run: HOME = runtime.outdir and
+   TMPDIR = runtime.tmpdir (when known)."
+  [runtime]
+  (cond-> {}
+    (:outdir runtime) (assoc "HOME" (str (:outdir runtime)))
+    (:tmpdir runtime) (assoc "TMPDIR" (str (:tmpdir runtime)))))
+
 (defn evaluation-context
   "Build an expression-evaluation context from a tool and a `runtime` map.
    `:inputs` maps each input id to its current value; `:runtime` carries
@@ -441,9 +449,10 @@
          stdin (some-> (ev (:stdin tool)) as-path)
          stdout-name (ev (:stdout tool))
          stderr-name (ev (:stderr tool))
-         ;; EnvVarRequirement: shell/sh's :env REPLACES the environment, so merge
-         ;; the requirement's vars over the inherited parent environment.
-         env (env-vars tool context js?)
+         ;; CWL: HOME is the output dir and TMPDIR the temp dir; then the
+         ;; EnvVarRequirement vars. shell/sh's :env REPLACES the environment, so
+         ;; merge over the inherited parent environment.
+         env (merge (cwl-env (:runtime context)) (env-vars tool context js?))
          sh-args (cond-> (vec cmd)
                    stdin     (conj :in (io/file stdin))
                    (seq env) (conj :env (merge (into {} (System/getenv)) env))
@@ -783,6 +792,159 @@
                       [output-key (collect-output tool output-spec working-dir context js?)])))
 
        :else tool))))
+;;; ---------------------------------------------------------------------------
+;;; Input secondaryFiles discovery
+;;; ---------------------------------------------------------------------------
+
+(defn- discover-file-secondaries
+  "Add the secondaryFiles of input File `f` per `patterns` (unless it already
+   lists some): suffix/caret patterns or expressions (with `self` = f),
+   resolved next to the primary. A missing required (the default for inputs)
+   secondary file is an error. Without `discover?` (a nested process in a
+   workflow, as in cwltool) files are not looked for on disk: a File without
+   a secondaryFiles listing is missing all of them."
+  [f patterns context js? discover?]
+  (if (contains? f :secondaryFiles)
+    f
+    (let [path (:path f)
+          dir (when path (.getParent (io/file path)))
+          found
+          (vec
+           (for [sf (if (sequential? patterns) patterns [patterns])
+                 :let [sf (if (map? sf) sf {:pattern sf})
+                       pattern (:pattern sf)
+                       [pattern optional?] (if (and (string? pattern) (str/ends-with? pattern "?")
+                                                    (not (expr/contains-expression? pattern)))
+                                             [(subs pattern 0 (dec (count pattern))) true]
+                                             [pattern false])
+                       required (let [r (:required sf)]
+                                  (cond
+                                    (string? r) (eval-when-context r (when context (assoc context :self f)) js?)
+                                    (some? r)   r
+                                    :else       (not optional?)))
+                       items (if (expr/contains-expression? pattern)
+                               (eval-when-context pattern (when context (assoc context :self f)) js?)
+                               (substitute-suffix (:basename f) pattern))]
+                 item (if (sequential? items) items [items])
+                 :when (not (or (nil? item) (= "" item)))
+                 :let [obj (if (map? item)
+                             (stg/resolve-file dir item)
+                             (stg/resolve-file dir {:class (if (.isDirectory (io/file dir item)) "Directory" "File")
+                                                    :path item}))
+                       exists? (and discover? (.exists (io/file (:path obj))))]
+                 :when (or exists?
+                           (when required
+                             (throw (ex-info (str "Missing required secondary file '" (:path obj)
+                                                  "' for " (:path f))
+                                             {:primary (:path f) :secondary (:path obj)}))))]
+             obj))]
+      (assoc f :secondaryFiles found))))
+
+(defn- discover-secondaries
+  "Walk `value` against `schema` (a parameter or record field: `:type`, maybe
+   `:secondaryFiles`), discovering secondaryFiles of every File that the
+   schema asks for."
+  [schema value defs context js? discover?]
+  (let [t (types/resolve-type (:type schema) defs)
+        t (if (sequential? t) (or (types/select-member t value defs) t) t)
+        sf (:secondaryFiles schema)]
+    (cond
+      (nil? value) value
+
+      (and (map? value) (= "File" (some-> (:class value) name)))
+      (if sf (discover-file-secondaries value sf context js? discover?) value)
+
+      (sequential? value)
+      (let [items (types/array-items t defs)]
+        (mapv #(discover-secondaries (cond-> {:type items} sf (assoc :secondaryFiles sf))
+                                     % defs context js? discover?)
+              value))
+
+      (and (map? value) (= "record" (types/kind t defs)))
+      (reduce (fn [v f]
+                (let [k (keyword (:name f))]
+                  (if (contains? v k)
+                    (update v k #(discover-secondaries f % defs context js? discover?))
+                    v)))
+              value
+              (types/record-fields t defs))
+
+      :else value)))
+
+(defn param-secondary-files
+  "Discover the secondaryFiles of the Files in `value` of parameter `spec` of
+   `process` (used for a top-level workflow's inputs)."
+  [process spec value]
+  (discover-secondaries spec value (types/schema-defs process) {:inputs {} :runtime {}}
+                        (inline-javascript? process) true))
+
+(defn add-input-secondary-files
+  "Discover the secondaryFiles of the tool's File inputs (including Files in
+   arrays and records) as declared by the input parameters' `secondaryFiles`.
+   `discover?` false (a workflow step) only checks for required ones."
+  [tool context discover?]
+  (let [defs (types/schema-defs tool)
+        js? (inline-javascript? tool)]
+    (update tool :inputs
+            (fn [inputs]
+              (into (empty inputs)
+                    (map (fn [[k input]]
+                           [k (update input :value #(discover-secondaries input % defs context js? discover?))])
+                         inputs))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Input Directory listings (loadListing)
+;;; ---------------------------------------------------------------------------
+
+(defn- listing-entries
+  "Listing (File/Directory objects) of the directory at `path`; `deep?`
+   recurses."
+  [path deep?]
+  (->> (.listFiles (io/file path))
+       (sort-by #(.getName ^java.io.File %))
+       (mapv (fn [^java.io.File c]
+               (let [o (stg/resolve-file "/" {:class (if (.isDirectory c) "Directory" "File")
+                                              :path (.getPath c)})]
+                 (if (and deep? (.isDirectory c))
+                   (assoc o :listing (listing-entries (.getPath c) true))
+                   o))))))
+
+(defn- default-load-listing
+  "The process-wide loadListing: LoadListingRequirement, else deep_listing
+   for CWL v1.0 documents (as cwltool upgrades them), else no_listing."
+  [tool]
+  (or (some-> (requirement tool "LoadListingRequirement") :loadListing name)
+      (when (= "v1.0" (some-> (:cwlVersion tool) name)) "deep_listing")
+      "no_listing"))
+
+(defn- with-listings
+  "Add listings to the Directories in `value` per `mode` (a parameter's
+   `loadListing` overrides it)."
+  [value mode]
+  (cond
+    (and (map? value) (= "Directory" (some-> (:class value) name)))
+    (if (or (= "no_listing" mode) (contains? value :listing) (nil? (:path value))
+            (not (.isDirectory (io/file (:path value)))))
+      value
+      (assoc value :listing (listing-entries (:path value) (= "deep_listing" mode))))
+    (sequential? value) (mapv #(with-listings % mode) value)
+    (and (map? value) (not (= "File" (some-> (:class value) name))))
+    (into (empty value) (map (fn [[k v]] [k (with-listings v mode)]) value))
+    :else value))
+
+(defn load-input-listings
+  "Populate `listing` on the tool's Directory inputs per loadListing (the
+   input parameter's, else the process default; see `default-load-listing`)."
+  [tool]
+  (let [default (default-load-listing tool)]
+    (update tool :inputs
+            (fn [inputs]
+              (into (empty inputs)
+                    (map (fn [[k input]]
+                           [k (update input :value with-listings
+                                      (or (some-> (:loadListing input) name) default))])
+                         inputs))))))
+
 (defn- run-docker
   "Run a dockerized tool: mount inputs read-only and outdir/tmpdir read-write,
    remap input paths to their container locations, build the command line with a
@@ -814,7 +976,9 @@
     (stg/initial-work-dir! tool host-outdir iwdr-context js?)
     (let [built (build-command-line c-tool c-context)
           argv (docker/docker-run-argv image mounts c-outdir (:commandLine built)
-                                       {:user user :network network})
+                                       {:user user :network network
+                                        :env (merge (cwl-env (:runtime c-context))
+                                                    (env-vars tool c-context js?))})
           label (tool-label tool)
           _ (log/command! {:step label :argv argv})
           result (check-result! tool label
@@ -888,14 +1052,21 @@
                   (assoc-inputs-with-values provided)
                   stg/load-contents-inputs)
          runtime (rt/make-runtime tool opts)
+         tool (add-input-secondary-files tool (evaluation-context tool runtime)
+                                         (not (:fleur/nested? opts)))
+         tool (load-input-listings tool)
          req (docker/docker-requirement tool)]
      (if req
        (run-docker tool req runtime opts)
        (let [tool (cond-> tool
                     stage-inputs? (stg/stage-inputs! (:outdir runtime)))
-             context (evaluation-context tool runtime)
-             js? (inline-javascript? tool)]
-         (stg/initial-work-dir! tool (:outdir runtime) context js?)
+             js? (inline-javascript? tool)
+             ;; InitialWorkDir entries staged from inputs: inputs now refer to
+             ;; the staged copies (as in cwltool)
+             staged (stg/initial-work-dir! tool (:outdir runtime)
+                                           (evaluation-context tool runtime) js?)
+             tool (update tool :inputs stg/remap-paths staged)
+             context (evaluation-context tool runtime)]
          (-> tool
              (build-command-line context)
              (execute context)

@@ -280,42 +280,201 @@
 (defn- eval-str [v context js?]
   (if (and context (string? v)) (expr/evaluate v context {:js? js?}) v))
 
-(defn- stage-entry!
-  "Stage one InitialWorkDirRequirement listing entry into `outdir`."
-  [outdir entry context js?]
+(defn- py-json-string [^String s]
+  (let [sb (StringBuilder. "\"")]
+    (doseq [c s]
+      (case c
+        \" (.append sb "\\\"")
+        \\ (.append sb "\\\\")
+        \newline (.append sb "\\n")
+        \return (.append sb "\\r")
+        \tab (.append sb "\\t")
+        \backspace (.append sb "\\b")
+        \formfeed (.append sb "\\f")
+        (if (or (< (int c) 0x20) (> (int c) 0x7e))
+          (.append sb (format "\\u%04x" (int c)))
+          (.append sb c))))
+    (.append sb "\"")
+    (str sb)))
+
+(defn py-json-dumps
+  "Serialize `v` like Python's `json.dumps(v, sort_keys=True)` (as cwltool
+   does for non-string InitialWorkDir entries): `, `/`: ` separators, sorted
+   keys, ASCII-escaped strings."
+  [v]
   (cond
-    ;; an expression yielding a File/Directory, or a list of them
-    (string? entry)
-    (let [v (eval-str entry context js?)]
-      (doseq [e (if (sequential? v) v [v])]
-        (when (file-object? e) (stage-file! outdir e))))
+    (nil? v)        "null"
+    (true? v)       "true"
+    (false? v)      "false"
+    (string? v)     (py-json-string v)
+    (keyword? v)    (py-json-string (name v))
+    (integer? v)    (str v)
+    (number? v)     (let [d (double v)]
+                      (cond
+                        (Double/isNaN d) "NaN"
+                        (Double/isInfinite d) (if (pos? d) "Infinity" "-Infinity")
+                        :else (let [s (str d)]
+                                ;; Python repr: 1e-05, 1e+16
+                                (if (str/includes? s "E")
+                                  (let [[m e] (str/split s #"E")
+                                        m (str/replace m #"\.0$" "")
+                                        e (Long/parseLong e)]
+                                    (str m "e" (if (neg? e) "-" "+") (format "%02d" (Math/abs e))))
+                                  s))))
+    (map? v)        (str "{"
+                         (str/join ", " (for [[k x] (sort-by (comp str #(if (keyword? %) (name %) %) key) v)]
+                                          (str (py-json-string (if (keyword? k) (name k) (str k)))
+                                               ": " (py-json-dumps x))))
+                         "}")
+    (sequential? v) (str "[" (str/join ", " (map py-json-dumps v)) "]")
+    :else           (py-json-string (str v))))
 
-    ;; a literal File/Directory object
-    (file-object? entry)
-    (stage-file! outdir entry)
+(defn- iwd-items
+  "Evaluate an InitialWorkDirRequirement `listing` into a flat seq of items,
+   each a File/Directory object or a Dirent `{:entry .. :entryname ..
+   :writable ..}` whose entry is a string or a File/Directory."
+  [listing context js?]
+  (let [ev #(eval-str % context js?)
+        flatten1 (fn [v] (cond (nil? v) [] (sequential? v) (mapcat #(if (sequential? %) % [%]) v) :else [v]))]
+    (if (string? listing)
+      (remove nil? (flatten1 (ev listing)))
+      (mapcat
+       (fn [t]
+         (cond
+           (and (map? t) (contains? t :entry))
+           (let [entry (ev (:entry t))
+                 writable (boolean (:writable t))
+                 entryname (some-> (:entryname t) ev)]
+             (cond
+               (nil? entry) []
 
-    ;; a Dirent: {:entryname .. :entry <File|Directory|content>}
-    (and (map? entry) (contains? entry :entry))
-    (let [entryname (eval-str (:entryname entry) context js?)
-          e (eval-str (:entry entry) context js?)]
-      (cond
-        (file-object? e) (stage-file! outdir e {:entryname entryname})
-        :else            (spit (io/file outdir entryname)
-                               (if (string? e) e (json/write-str e)))))
+               (and (sequential? entry) (every? file-object? entry))
+               (map #(assoc % :writable writable) entry)
 
-    :else nil))
+               :else
+               [{:entry (cond
+                          (file-object? entry) entry
+                          (string? entry)      entry
+                          :else                (py-json-dumps entry))
+                 :entryname entryname
+                 :writable writable}]))
+
+           (file-object? t) [t]
+
+           (string? t)
+           (let [v (ev t)]
+             (cond
+               (or (nil? v) (false? v) (and (coll? v) (empty? v))) []
+               (sequential? v) v
+               :else [v]))
+
+           :else []))
+       listing))))
+
+(defn- dirent->object
+  "Turn a Dirent into the File/Directory object to stage (a string entry is a
+   File literal with that content)."
+  [item]
+  (if (contains? item :entry)
+    (let [{:keys [entry entryname writable]} item]
+      (if (string? entry)
+        (do (when-not entryname
+              (throw (ex-info "InitialWorkDir entry is missing an entryname" {:entry item})))
+            {:class "File" :basename entryname :contents entry :writable writable})
+        (cond-> (assoc entry :writable writable)
+          entryname (assoc :basename entryname :fleur/entryname entryname))))
+    item))
+
+(defn- copy-path!
+  "Copy a file or directory tree from `src` to `dest` (replacing `dest`)."
+  [^java.io.File src ^java.io.File dest]
+  (io/make-parents dest)
+  (if (.isDirectory src)
+    (copy-tree! src dest)
+    (java.nio.file.Files/copy (.toPath src) (.toPath dest)
+                              ^"[Ljava.nio.file.CopyOption;"
+                              (into-array java.nio.file.CopyOption
+                                          [java.nio.file.StandardCopyOption/REPLACE_EXISTING
+                                           java.nio.file.StandardCopyOption/COPY_ATTRIBUTES]))))
+
+(defn- stage-iwd-object!
+  "Stage one File/Directory object into `outdir` under its basename (which may
+   contain subdirectories). File/Directory literals are written there
+   directly. Returns `[source-path staged-path]` pairs for remapping."
+  [outdir obj]
+  (let [name (or (:fleur/entryname obj) (:basename obj))
+        literal? (and (nil? (:path obj)) (nil? (:location obj)))]
+    (cond
+      (and literal? (= "File" (:class obj)))
+      (let [dest (io/file outdir name)]
+        (io/make-parents dest)
+        (spit dest (or (:contents obj) ""))
+        [])
+
+      (and literal? (= "Directory" (:class obj)))
+      (let [dest (io/file outdir (or name (str "dir-" (System/nanoTime))))]
+        (.mkdirs dest)
+        (vec (mapcat #(stage-iwd-object! (.getPath dest) %) (:listing obj))))
+
+      :else
+      (let [resolved (resolve-file (System/getProperty "user.dir") (dissoc obj :basename))
+            src (io/file (:path resolved))
+            name (or name (.getName src))
+            dest (io/file outdir name)]
+        (when-not (.exists src)
+          (throw (ex-info (str "InitialWorkDir: no such file or directory: " (:path resolved))
+                          {:path (:path resolved)})))
+        (when-not (= (.getCanonicalPath src) (.getCanonicalPath dest))
+          (copy-path! src dest))
+        (into [[(:path resolved) (.getPath dest)]]
+              (mapcat (fn [sf]
+                        (stage-iwd-object! (.getParent dest)
+                                           (dissoc sf :basename :fleur/entryname)))
+                      (:secondaryFiles obj)))))))
 
 (defn initial-work-dir!
   "Process the tool's `InitialWorkDirRequirement` (if any), staging its
-   `:listing` entries into `outdir`. Returns `outdir`."
+   `:listing` into `outdir` following CWL v1.2 (and cwltool): expressions may
+   yield File/Directory objects, Dirents, null or arrays; a Dirent's string
+   entry becomes a file of that content, any other non-File value is written
+   as JSON; `entryname` may name a path in a subdirectory. Entries are copied.
+
+   Returns a map from each staged source path to its path in `outdir`, so
+   callers can point input File objects at their staged copies (see
+   `remap-paths`)."
   ([tool outdir] (initial-work-dir! tool outdir nil false))
   ([tool outdir context js?]
-   (when-let [req (rt/find-requirement tool "InitialWorkDirRequirement")]
-     (let [listing (:listing req)
-           listing (if (string? listing) (eval-str listing context js?) listing)]
-       (doseq [entry (if (sequential? listing) listing [listing])]
-         (stage-entry! outdir entry context js?))))
-   outdir))
+   (if-let [req (rt/find-requirement tool "InitialWorkDirRequirement")]
+     (let [items (map dirent->object (iwd-items (:listing req) context js?))]
+       (doseq [item items]
+         (when-not (file-object? item)
+           (throw (ex-info (str "InitialWorkDir listing entry is not a File, Directory or Dirent: "
+                                (pr-str item))
+                           {:entry item})))
+         (when-let [n (or (:fleur/entryname item) (:basename item))]
+           (when (str/starts-with? (str (.normalize (.toPath (io/file n)))) "..")
+             (throw (ex-info (str "InitialWorkDir entry name " (pr-str n) " cannot start with '../'")
+                             {:entryname n})))))
+       (into {} (mapcat #(stage-iwd-object! outdir %) items)))
+     {})))
+
+(defn remap-paths
+  "Point File/Directory objects (in a value) whose path was staged (a key of
+   `path-map`, from `initial-work-dir!`) at the staged copy."
+  [v path-map]
+  (if (empty? path-map)
+    v
+    (cond
+      (file-object? v)
+      (let [p (get path-map (:path v))]
+        (cond-> v
+          p (assoc :path p :location (path->location p)
+                   :dirname (.getParent (io/file p)))
+          (:secondaryFiles v) (update :secondaryFiles #(mapv (fn [x] (remap-paths x path-map)) %))
+          (:listing v) (update :listing #(mapv (fn [x] (remap-paths x path-map)) %))))
+      (sequential? v) (mapv #(remap-paths % path-map) v)
+      (map? v)        (into (empty v) (map (fn [[k x]] [k (remap-paths x path-map)]) v))
+      :else           v)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Final output object
