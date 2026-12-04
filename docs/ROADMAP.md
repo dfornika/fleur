@@ -168,6 +168,28 @@ input_object_requirements 3/3, multiple 4/4):
   (`modify_*_content`), `invalid_syntax_*_workflow` (version-mixing
   validation), `Operation`.
 
+Notes from WP-CONF-TAIL (350 -> 377/378; required 84/84, workflow 173/173,
+command_line_tool 194/195):
+- Done: `fleur.validate` (input types + File formats before anything runs,
+  CommandLineTool output types, negative `timelimit`, cwlVersion feature
+  checks over `run:` refs); strict parameter references as in cwltool;
+  step jobs restricted to the run process's declared inputs; explicit
+  `basename` kept, renamed inputs / non-sibling secondaryFiles staged as
+  symlinks under `<task>/in/<n>/`; InplaceUpdate (writable IWD entries
+  symlinked, original bind-mounted rw under Docker); absolute IWD entrynames
+  (only with DockerRequirement in `requirements`) mounted from `<task>/iwd/`;
+  `docker run --mount` instead of `-v` (paths with `:`); ExpressionTool
+  inputs get `loadListing`, and a parameter's own `loadListing` re-reads a
+  Directory that already carries a (possibly stale) listing.
+- Deliberate leniency: a File without `format` is accepted for a parameter
+  that declares one (cwltool rejects it), and format mismatches are not
+  reported when the document loads `$schemas` ontologies (no subclass /
+  equivalentClass reasoning yet). ExpressionTool outputs are not type-checked
+  (cwltool doesn't either).
+- Left: `networkaccess` fails only in this sandbox (the container reaches
+  commonwl.org, but the HTTPS proxy's self-signed certificate breaks the
+  redirect); Fleur enables the network as required.
+
 ## Phase 3: HPC (main deployment target)
 - **WP-APPTAINER**: Apptainer/Singularity runtime: `docker://` images pulled
   into a SIF cache (`--singularity-cache`), `--bind` for inputs/outdir/tmpdir,

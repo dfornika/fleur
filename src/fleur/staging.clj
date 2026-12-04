@@ -160,7 +160,11 @@
           p (or (:path obj) (some-> (:location obj) location->path))
           abs (when p (absolutize base-dir p))
           f (when abs (io/file abs))
-          bn (when f (.getName f))
+          ;; an explicit basename (e.g. a File renamed by an expression, or a
+          ;; secondary Directory staged under another name) is kept: the file
+          ;; is staged under it (see `stage-renamed-inputs!`)
+          given (let [b (:basename obj)] (when (and (string? b) (seq b) (not (str/includes? b "/"))) b))
+          bn (when f (or given (.getName f)))
           [nr ne] (if bn (split-ext bn) [nil ""])]
       (cond-> obj
         abs                     (assoc :path abs
@@ -303,6 +307,72 @@
                (into (empty inputs)
                      (map (fn [[k input]] [k (update input :value stage)]) inputs)))))))
 
+(defn- parent-path [p] (some-> (io/file p) .getParent))
+
+(defn needs-staging?
+  "True when a File/Directory input cannot be used in place: it is named
+   differently from its file on disk (`basename` was set, e.g. by an
+   ExpressionTool), or one of its secondaryFiles is not a sibling of the
+   primary with that secondary's basename (secondaryFiles from another
+   directory, renamed secondary Directories, ...). Tools expect secondaryFiles
+   beside the primary (`$(inputs.f.dirname)/...`)."
+  [obj]
+  (let [p (:path obj)]
+    (boolean
+     (and (file-object? obj) p
+          (or (not= (:basename obj) (.getName (io/file p)))
+              (some (fn [sf]
+                      (and (file-object? sf) (:path sf)
+                           (or (not= (parent-path (:path sf)) (parent-path p))
+                               (not= (:basename sf) (.getName (io/file (:path sf)))))))
+                    (:secondaryFiles obj)))))))
+
+(defn- link!
+  "Symlink `dest` to `src` (replacing an existing entry)."
+  [^java.io.File dest ^java.io.File src]
+  (io/make-parents dest)
+  (Files/deleteIfExists (.toPath dest))
+  (Files/createSymbolicLink (.toPath dest) (.toPath (.getAbsoluteFile src))
+                            (make-array FileAttribute 0)))
+
+(defn- stage-beside!
+  "Symlink File/Directory `obj` and its secondaryFiles into the directory
+   `dir` under their basenames, returning the object pointing there."
+  [dir obj]
+  (let [place (fn [o]
+                (if (and (file-object? o) (:path o))
+                  (let [dest (io/file dir (:basename o))]
+                    (when-not (.exists (io/file (:path o)))
+                      (throw (ex-info (str "Input " (name (:class o)) " does not exist: " (:path o))
+                                      {:path (:path o)})))
+                    (link! dest (io/file (:path o)))
+                    (assoc o :path (.getPath dest)
+                           :location (path->location (.getPath dest))
+                           :dirname (str dir)))
+                  o))]
+    (cond-> (place obj)
+      (:secondaryFiles obj) (update :secondaryFiles #(mapv place %)))))
+
+(defn stage-renamed-inputs!
+  "Stage the input Files/Directories that `needs-staging?` (renamed, or with
+   secondaryFiles that are not their siblings) into `inputs-dir`, each in its
+   own subdirectory (`<inputs-dir>/<n>/`) as symlinks named by basename, with
+   its secondaryFiles beside it (cwltool's layout). Other inputs stay where
+   they are. Returns the tool with the staged inputs pointing at their links."
+  [tool inputs-dir]
+  (let [n (atom -1)
+        stage (fn stage [v]
+                (cond
+                  (needs-staging? v) (stage-beside! (io/file inputs-dir (str (swap! n inc))) v)
+                  (file-object? v)   v
+                  (sequential? v)    (mapv stage v)
+                  (map? v)           (into (empty v) (map (fn [[k x]] [k (stage x)]) v))
+                  :else              v))]
+    (update tool :inputs
+            (fn [inputs]
+              (into (empty inputs)
+                    (map (fn [[k input]] [k (update input :value stage)]) inputs))))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; InitialWorkDirRequirement
 ;;; ---------------------------------------------------------------------------
@@ -384,19 +454,21 @@
 (defn- stage-iwd-object!
   "Stage one File/Directory object into `outdir` under its basename (which may
    contain subdirectories). File/Directory literals are written there
-   directly. Returns `[source-path staged-path]` pairs for remapping."
-  [outdir obj]
+   directly. With `inplace?` (InplaceUpdateRequirement), a `writable` entry is
+   symlinked to the original instead of copied, so the tool modifies it in
+   place. Returns `[source-path staged-path]` pairs for remapping."
+  [outdir obj & [inplace?]]
   (let [name (or (:fleur/entryname obj) (:basename obj))
         literal? (and (nil? (:path obj)) (nil? (:location obj)))]
     (cond
       (and literal? (= "File" (:class obj)))
-      (let [dest (io/file outdir name)]
+      (let [dest (java.io.File. (str outdir) (str name))]
         (io/make-parents dest)
         (spit dest (or (:contents obj) ""))
         [])
 
       (and literal? (= "Directory" (:class obj)))
-      (let [dest (io/file outdir (or name (str "dir-" (System/nanoTime))))]
+      (let [dest (java.io.File. (str outdir) (str (or name (str "dir-" (System/nanoTime)))))]
         (.mkdirs dest)
         (vec (mapcat #(stage-iwd-object! (.getPath dest) %) (:listing obj))))
 
@@ -404,12 +476,14 @@
       (let [resolved (resolve-file (System/getProperty "user.dir") (dissoc obj :basename))
             src (io/file (:path resolved))
             name (or name (.getName src))
-            dest (io/file outdir name)]
+            dest (java.io.File. (str outdir) (str name))]
         (when-not (.exists src)
           (throw (ex-info (str "InitialWorkDir: no such file or directory: " (:path resolved))
                           {:path (:path resolved)})))
         (when-not (= (.getCanonicalPath src) (.getCanonicalPath dest))
-          (copy-path! src dest))
+          (if (and inplace? (:writable obj))
+            (link! dest src)
+            (copy-path! src dest)))
         (into [[(:path resolved) (.getPath dest)]]
               (mapcat (fn [sf]
                         (stage-iwd-object! (.getParent dest)
@@ -423,11 +497,21 @@
    entry becomes a file of that content, any other non-File value is written
    as JSON; `entryname` may name a path in a subdirectory. Entries are copied.
 
+   With InplaceUpdateRequirement, `writable` entries are symlinked to the
+   original rather than copied.
+
+   An absolute `entryname` (only meaningful inside a container required by
+   the tool) is staged under `absolute-root` at that path, and is an error
+   without one; the result's
+   metadata `:fleur/absolute-entries` lists them as `{:host staged-path
+   :container entryname :writable bool}` so the container can mount them.
+
    Returns a map from each staged source path to its path in `outdir`, so
    callers can point input File objects at their staged copies (see
    `remap-paths`)."
   ([tool outdir] (initial-work-dir! tool outdir nil false))
-  ([tool outdir context js?]
+  ([tool outdir context js?] (initial-work-dir! tool outdir context js? nil))
+  ([tool outdir context js? absolute-root]
    (if-let [req (rt/find-requirement tool "InitialWorkDirRequirement")]
      (let [items (map dirent->object (iwd-items (:listing req) context js?))]
        (doseq [item items]
@@ -439,7 +523,22 @@
            (when (str/starts-with? (str (.normalize (.toPath (io/file n)))) "..")
              (throw (ex-info (str "InitialWorkDir entry name " (pr-str n) " cannot start with '../'")
                              {:entryname n})))))
-       (into {} (mapcat #(stage-iwd-object! outdir %) items)))
+       (let [inplace? (boolean (:inplaceUpdate (rt/find-requirement tool "InplaceUpdateRequirement")))
+             entry-name #(or (:fleur/entryname %) (:basename %))
+             absolute? #(some-> (entry-name %) (str/starts-with? "/"))
+             abs-root absolute-root
+             _ (when-let [a (and (nil? abs-root) (first (filter absolute? items)))]
+                 (throw (ex-info (str "InitialWorkDir entry name " (pr-str (entry-name a))
+                                      " is an absolute path: only allowed when DockerRequirement"
+                                      " is in the requirements (not hints)")
+                                 {:entryname (entry-name a)})))
+             absolute (vec (for [item items :when (absolute? item)]
+                             {:host (.getPath (java.io.File. (str abs-root) (str (entry-name item))))
+                              :container (entry-name item)
+                              :writable (boolean (:writable item))}))]
+         (with-meta
+           (into {} (mapcat #(stage-iwd-object! (if (absolute? %) abs-root outdir) % inplace?) items))
+           {:fleur/absolute-entries absolute})))
      {})))
 
 (defn remap-paths

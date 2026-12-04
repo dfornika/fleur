@@ -50,26 +50,60 @@
                            (re-seq segment-re body))]
         (into [root] accessors)))))
 
-(defn- access
-  "Follow one accessor into a value: field name into a map (string or keyword
-   key), or integer index into a sequential."
-  [node key]
+(defn- type-name [v]
   (cond
-    (nil? node)        nil
-    (integer? key)     (when (sequential? node) (nth (vec node) key nil))
-    (and (= "length" key) (sequential? node)) (count node)
-    (map? node)        (let [k (if (keyword? key) key (keyword key))]
-                         (if (contains? node k) (get node k) (get node key)))
-    :else              nil))
+    (nil? v)        "null"
+    (map? v)        "object"
+    (sequential? v) "array"
+    (string? v)     "string"
+    (boolean? v)    "boolean"
+    (number? v)     "number"
+    :else           (.getSimpleName (class v))))
+
+(defn- access
+  "Follow one accessor into a value, as cwltool does for parameter references:
+   a field name into a map (string or keyword key), `length` of an array, or
+   an integer index into an array. Anything else — a field of a non-object
+   (including null), a missing field, an index out of range — is an error.
+   `parsed` is the reference so far, for the message."
+  [[parsed node] key]
+  (let [seg (if (integer? key) (str "[" key "]") (str "." key))
+        fail #(throw (ex-info (str "Invalid parameter reference " parsed seg ": " %)
+                              {:reference (str parsed seg) :fleur/error :expression}))]
+    [(str parsed seg)
+     (cond
+       (integer? key)
+       (cond
+         (not (sequential? node)) (fail (str parsed " is " (type-name node) ", cannot index on int " key))
+         (>= key (count node))    (fail (str "index " key " out of range (length " (count node) ")"))
+         :else                    (nth (vec node) key))
+
+       (and (= "length" key) (sequential? node)) (count node)
+
+       (not (map? node))
+       (fail (str parsed " is " (type-name node) ", cannot access field '" key "'"))
+
+       :else
+       (let [k (keyword key)]
+         (cond
+           (contains? node k)   (get node k)
+           (contains? node key) (get node key)
+           :else (fail (str parsed " does not contain key '" key "'")))))]))
 
 (defn eval-parameter-reference
   "Evaluate `[root & accessors]` against `context` (a map keyed by keyword,
-   e.g. {:inputs .. :self .. :runtime ..}). Missing fields yield nil (null)."
+   e.g. {:inputs .. :self .. :runtime ..}). As in cwltool, a reference to an
+   unknown root, a missing field, a field of a non-object (e.g. of null) or an
+   out-of-range index is an error; the bare root `null` is null."
   [context accessors]
   (let [[root & more] accessors]
-    (if (= "null" root)
+    (if (and (= "null" root) (empty? more))
       nil
-      (reduce access (get context (keyword root)) more))))
+      (let [k (keyword root)]
+        (when-not (or (contains? context k) (#{"inputs" "self" "runtime"} root))
+          (throw (ex-info (str "Invalid parameter reference: " root " is not defined")
+                          {:reference root :fleur/error :expression})))
+        (second (reduce access [root (get context k)] more))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; JavaScript evaluation (Mozilla Rhino, ECMAScript 5.1+)
