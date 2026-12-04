@@ -219,6 +219,17 @@
                       {:path path :size len :limit load-contents-limit})))
     (slurp f :encoding "UTF-8")))
 
+(defn load-contents-value
+  "Attach `:contents` to a File value (or to each File of an array value) for
+   CWL `loadContents`; other values pass through. Files that already carry
+   `:contents` are left alone. `:path` must be absolute."
+  [v]
+  (cond
+    (and (file-object? v) (:path v) (not (contains? v :contents)))
+    (assoc v :contents (load-contents (:path v)))
+    (sequential? v) (mapv load-contents-value v)
+    :else v))
+
 (defn- input-loads-contents?
   "True when an input spec requests `loadContents`, either at the top level
    (CWL v1.1+) or on its `inputBinding` (CWL v1.0)."

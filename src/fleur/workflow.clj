@@ -167,6 +167,12 @@
 ;;; Execution
 ;;; ---------------------------------------------------------------------------
 
+(defn- loads-contents?
+  "True when a workflow input / step input spec requests `loadContents`
+   (top-level, or on a v1.0-style `inputBinding`)."
+  [spec]
+  (boolean (or (:loadContents spec) (get-in spec [:inputBinding :loadContents]))))
+
 (defn- seed-environment
   "Seed the environment with workflow input values, keyed by input id string:
    the provided job value (resolved against `job-basedir`), else the declared
@@ -174,9 +180,10 @@
    steps receive absolute File paths regardless of the runner's cwd."
   [inputs provided job-basedir doc-basedir]
   (into {} (map (fn [[iid spec]]
-                  [(name iid) (if (contains? provided iid)
-                                (stg/resolve-value job-basedir (get provided iid))
-                                (stg/resolve-value doc-basedir (:default spec)))])
+                  [(name iid) (cond-> (if (contains? provided iid)
+                                        (stg/resolve-value job-basedir (get provided iid))
+                                        (stg/resolve-value doc-basedir (:default spec)))
+                                (loads-contents? spec) stg/load-contents-value)])
                 inputs)))
 
 (defn- merge-sources
@@ -191,21 +198,57 @@
     (throw (ex-info (str "Unknown linkMerge method: " (pr-str link-merge))
                     {:linkMerge link-merge}))))
 
+(defn pick-value
+  "Apply a CWL `pickValue` method to `v` (the value after `linkMerge`; a
+   non-array value is treated as a one-element list):
+   - `first_non_null`: the first non-null element; fatal if all are null.
+   - `the_only_non_null`: the single non-null element; fatal unless exactly one.
+   - `all_non_null`: the array of non-null elements (possibly empty).
+   No method (nil) returns `v` unchanged. `what` names the parameter for error
+   messages."
+  [v method what]
+  (if (nil? method)
+    v
+    (let [non-null (filterv some? (if (sequential? v) v [v]))]
+      (case (name method)
+        "first_non_null"
+        (if (seq non-null)
+          (first non-null)
+          (throw (ex-info (str "pickValue first_non_null: all sources for '" what "' are null")
+                          {:pickValue method :param what})))
+        "the_only_non_null"
+        (if (= 1 (count non-null))
+          (first non-null)
+          (throw (ex-info (str "pickValue the_only_non_null: expected exactly one non-null source for '"
+                               what "', got " (count non-null))
+                          {:pickValue method :param what :n (count non-null)})))
+        "all_non_null"
+        non-null
+        (throw (ex-info (str "Unknown pickValue method: " (pr-str method))
+                        {:pickValue method :param what}))))))
+
 (defn- resolve-linked
   "Resolve a source ref (a single id string, or a vector of them) from the
-   environment, applying `linkMerge` when it draws from multiple sources. Used
-   for both step-input `source` and workflow-output `outputSource`."
-  [env src link-merge]
-  (cond
-    (nil? src)    nil
-    (vector? src) (merge-sources (mapv #(get env %) src) link-merge)
-    :else         (get env src)))
+   environment, applying `linkMerge` when it draws from multiple sources and
+   then `pickValue` (when given). Used for both step-input `source` and
+   workflow-output `outputSource`."
+  ([env src link-merge] (resolve-linked env src link-merge nil nil))
+  ([env src link-merge pick what]
+   (let [v (cond
+             (nil? src)    nil
+             (vector? src) (if (and (= 1 (count src)) (nil? link-merge))
+                             ;; A single-item source list without linkMerge is
+                             ;; not wrapped in a list (CWL; cwltool).
+                             (get env (first src))
+                             (merge-sources (mapv #(get env %) src) link-merge))
+             :else         (get env src))]
+     (if (and pick (some? src)) (pick-value v pick what) v))))
 
 (defn- resolve-in
   "Resolve one step input's value from the environment, applying `linkMerge` when
-   the input draws from multiple sources (a vector `source`)."
-  [env spec]
-  (resolve-linked env (:source spec) (:linkMerge spec)))
+   the input draws from multiple sources (a vector `source`), then `pickValue`."
+  [env spec what]
+  (resolve-linked env (:source spec) (:linkMerge spec) (:pickValue spec) what))
 
 (defn- resolve-step-base
   "Resolve a step's inputs into a job map {input-id value} by pulling each
@@ -214,8 +257,9 @@
    `apply-value-from`, so that for a scattered step it can run per scatter job."
   [step env]
   (into {} (for [[inp-id spec] (:in step)]
-             [inp-id (let [v (resolve-in env spec)]
-                       (if (and (nil? v) (contains? spec :default)) (:default spec) v))])))
+             [inp-id (let [v (resolve-in env spec (name inp-id))]
+                       (cond-> (if (and (nil? v) (contains? spec :default)) (:default spec) v)
+                         (loads-contents? spec) stg/load-contents-value))])))
 
 (defn- apply-value-from
   "Apply each input's `valueFrom` to a resolved job map `base`, evaluating with
@@ -449,6 +493,31 @@
     (into {} (map (fn [out-id] [(str step-name "/" (name out-id)) (get outs out-id)])
                   (:out step)))))
 
+(def ^:private scalar-types
+  #{"null" "boolean" "int" "long" "float" "double" "string" "File" "Directory"})
+
+(defn- type-names
+  "The member types of a (possibly union) CWL type, as name strings (records,
+   arrays and enums as their `type` name)."
+  [t]
+  (cond
+    (sequential? t) (mapcat type-names t)
+    (map? t)        [(some-> (:type t) name)]
+    (nil? t)        []
+    :else           [(name t)]))
+
+(defn- check-output-shape
+  "A minimal workflow-output type check: an array value for an output whose
+   declared type admits no array (only scalar types) is a fatal error — e.g. an
+   `all_non_null` pickValue feeding a non-array output. Returns `v`."
+  [oid ospec v]
+  (let [ts (type-names (:type ospec))]
+    (when (and (sequential? v) (seq ts) (every? scalar-types ts))
+      (throw (ex-info (str "Workflow output '" (name oid) "' has type "
+                           (pr-str (:type ospec)) " but its value is an array")
+                      {:output oid :type (:type ospec)})))
+    v))
+
 (defn- run*
   [workflow provided-inputs {:keys [basedir job-basedir] :as opts}]
   (let [basedir (or basedir (System/getProperty "user.dir"))
@@ -504,7 +573,10 @@
         ;; error (not the resulting cancellations) is rethrown.
         env (apply merge env0 (engine/await-all run (vals futs)))
         bound (into {} (for [[oid ospec] outputs]
-                         [oid (resolve-linked env (:outputSource ospec) (:linkMerge ospec))]))]
+                         [oid (check-output-shape
+                               oid ospec
+                               (resolve-linked env (:outputSource ospec) (:linkMerge ospec)
+                                               (:pickValue ospec) (name oid)))]))]
     (log/workflow-done! {:name wf-name :run-msecs (log/msecs-since wf-t0)})
     (assoc workflow :boundOutputs bound)))
 

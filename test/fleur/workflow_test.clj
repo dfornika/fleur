@@ -372,3 +372,98 @@
       (is (= 3 (:exit (ex-data e))) "the root failure, not a cancellation, is thrown")
       (is (str/includes? (ex-message e) "boom"))
       (is (str/includes? (ex-message e) "kaboom")))))
+
+;;; ---------------------------------------------------------------------------
+;;; pickValue, single-item sources, nested_crossproduct with an empty input
+;;; ---------------------------------------------------------------------------
+
+(deftest pick-value-test
+  (testing "first_non_null"
+    (is (= 2 (wf/pick-value [nil 2 3] "first_non_null" "x")))
+    (is (= false (wf/pick-value [nil false] "first_non_null" "x")))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"all sources .* null"
+                          (wf/pick-value [nil nil] "first_non_null" "x"))))
+  (testing "the_only_non_null"
+    (is (= 3 (wf/pick-value [nil 3] "the_only_non_null" "x")))
+    (is (thrown? clojure.lang.ExceptionInfo (wf/pick-value [1 3] "the_only_non_null" "x")))
+    (is (thrown? clojure.lang.ExceptionInfo (wf/pick-value [nil nil] "the_only_non_null" "x"))))
+  (testing "all_non_null"
+    (is (= [1 3] (wf/pick-value [1 nil 3] "all_non_null" "x")))
+    (is (= [] (wf/pick-value [nil nil] "all_non_null" "x"))))
+  (testing "no method leaves the value alone"
+    (is (= [nil 1] (wf/pick-value [nil 1] nil "x")))))
+
+(defn- cond-step [guard]
+  {:in {:n {:source "x"}} :out [:out] :when guard
+   :run (et-step "${ return {out: inputs.n * 10}; }")})
+
+(defn- pick-wf [pick out-type]
+  {:class "Workflow"
+   :requirements [{:class "InlineJavascriptRequirement"}]
+   :inputs {:x {:type "int"} :def {:type "int" :default 7}}
+   :outputs {:out {:type out-type
+                   :outputSource ["a/out" "b/out" "def"]
+                   :pickValue pick}}
+   :steps {:a (cond-step "$(inputs.n > 2)")
+           :b (cond-step "$(inputs.n > 5)")}})
+
+(deftest pick-value-workflow-output-test
+  (testing "first_non_null falls through skipped steps to the input default"
+    (is (= 7 (get-in (wf/run (pick-wf "first_non_null" "int") {:x 1}) [:boundOutputs :out])))
+    (is (= 30 (get-in (wf/run (pick-wf "first_non_null" "int") {:x 3}) [:boundOutputs :out]))))
+  (testing "all_non_null collects the non-null sources"
+    (is (= [30 7] (get-in (wf/run (pick-wf "all_non_null" "int[]") {:x 3}) [:boundOutputs :out]))))
+  (testing "the_only_non_null fails with several non-null sources"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"the_only_non_null"
+                          (wf/run (pick-wf "the_only_non_null" "int") {:x 3}))))
+  (testing "an array value for a non-array output type is an error"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"is an array"
+                          (wf/run (pick-wf "all_non_null" "int") {:x 3})))))
+
+(deftest pick-value-step-input-test
+  (testing "pickValue on a step input, over a scattered conditional step's output"
+    (let [w {:class "Workflow"
+             :requirements [{:class "InlineJavascriptRequirement"}]
+             :inputs {:xs {:type {:type "array" :items "int"}}}
+             :outputs {:total {:type "int" :outputSource "sum/out"}}
+             :steps {:times {:in {:n {:source "xs"}} :out [:out] :scatter [:n]
+                             :when "$(inputs.n % 2 == 0)"
+                             :run (et-step "${ return {out: inputs.n * 10}; }")}
+                     :sum {:in {:nums {:source "times/out" :pickValue "all_non_null"}}
+                           :out [:out]
+                           :run {:class "ExpressionTool"
+                                 :inputs {:nums {:type "Any"}}
+                                 :outputs {:out {:type "int"}}
+                                 :expression "${ return {out: inputs.nums.reduce(function(a,b){return a+b;}, 0)}; }"}}}}]
+      ;; [nil 20 nil 40] -> [20 40] -> 60
+      (is (= 60 (get-in (wf/run w {:xs [1 2 3 4]}) [:boundOutputs :total]))))))
+
+(deftest single-item-source-list-test
+  (testing "a single-item source list without linkMerge is not wrapped"
+    (let [w (assoc-in inline-math-workflow [:steps :double :in :n] {:source ["x"]})]
+      (is (= 11 (get-in (wf/run w {:x 5}) [:boundOutputs :result]))))))
+
+;;; ---------------------------------------------------------------------------
+;;; loadContents on workflow inputs and step inputs
+;;; ---------------------------------------------------------------------------
+
+(deftest workflow-load-contents-test
+  (let [f (doto (java.io.File/createTempFile "fleur-lc" ".txt") (spit "42\n") (.deleteOnExit))
+        step-run {:class "ExpressionTool"
+                  :requirements [{:class "InlineJavascriptRequirement"}]
+                  :inputs {:n {:type "int"}}
+                  :outputs {:out {:type "int"}}
+                  :expression "${ return {out: inputs.n}; }"}
+        w (fn [input-spec in-spec]
+            {:class "Workflow"
+             :requirements [{:class "InlineJavascriptRequirement"}
+                            {:class "StepInputExpressionRequirement"}]
+             :inputs {:f input-spec}
+             :outputs {:out {:type "int" :outputSource "one/out"}}
+             :steps {:one {:in {:n (merge {:source "f" :valueFrom "$(parseInt(self.contents))"} in-spec)}
+                           :out [:out] :run step-run}}})
+        job {:f {:class "File" :path (.getPath f)}}]
+    (testing "WorkflowInputParameter.loadContents"
+      (is (= 42 (get-in (wf/run (w {:type "File" :loadContents true} {}) job) [:boundOutputs :out]))))
+    (testing "WorkflowStepInput.loadContents"
+      (is (= 42 (get-in (wf/run (w {:type "File"} {:loadContents true}) job) [:boundOutputs :out]))))))
