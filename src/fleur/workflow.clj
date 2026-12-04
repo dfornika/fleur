@@ -304,23 +304,25 @@
       :else         (throw (ex-info "Step :run must be a process map or a file path"
                                     {:run run})))))
 
-(defn- req->class-map
-  "Normalize a requirements/hints collection (list-of-maps or map-by-class) into
-   {class-keyword spec}."
-  [reqs]
-  (cond
-    (map? reqs)        (into {} (map (fn [[k v]] [(keyword (name k)) (or v {})]) reqs))
-    (sequential? reqs) (into {} (map (fn [m] [(keyword (name (:class m))) (dissoc m :class)]) reqs))
-    :else              {}))
-
-(defn- inherit-requirements
-  "Propagate the workflow's requirements onto a step's process, with the
-   process's own requirements taking precedence (CWL requirement inheritance)."
-  [workflow tool]
-  (let [merged (merge (req->class-map (:requirements workflow))
-                      (req->class-map (:requirements tool)))]
+(defn inherit-requirements
+  "Propagate requirements and hints onto a step's process (CWL requirement
+   inheritance): the most specific entry of a class wins — the process's own,
+   then the step's, then the workflow's. A requirement at any level beats a
+   hint of the same class, so inherited requirements override the process's
+   hints (and such hints are dropped)."
+  [workflow step tool]
+  (let [reqs  (merge (process/req->class-map (:requirements workflow))
+                     (process/req->class-map (:requirements step))
+                     (process/req->class-map (:requirements tool)))
+        hints (apply dissoc
+                     (merge (process/req->class-map (:hints workflow))
+                            (process/req->class-map (:hints step))
+                            (process/req->class-map (:hints tool)))
+                     (keys reqs))]
     (cond-> tool
-      (seq merged) (assoc :requirements merged))))
+      (seq reqs)  (assoc :requirements reqs)
+      true        (dissoc :hints)
+      (seq hints) (assoc :hints hints))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Conditional execution (CWL Workflow.yml "Conditional execution")
@@ -459,7 +461,7 @@
    evaluate `when`, run (or scatter) its process, and return the environment
    entries `{\"stepid/outputid\" value}` it contributes."
   [workflow sid step env {:keys [basedir js? opts]}]
-  (let [tool (inherit-requirements workflow (step-process step basedir opts))
+  (let [tool (inherit-requirements workflow step (step-process step basedir opts))
         base (resolve-step-base step env)
         step-name (name sid)
         path (conj (vec (:task-path opts)) step-name)

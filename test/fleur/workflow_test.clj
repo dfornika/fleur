@@ -483,3 +483,29 @@
       (is (= 42 (get-in (wf/run (w {:type "File" :loadContents true} {}) job) [:boundOutputs :out]))))
     (testing "WorkflowStepInput.loadContents"
       (is (= 42 (get-in (wf/run (w {:type "File"} {:loadContents true}) job) [:boundOutputs :out]))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Requirement inheritance
+;;; ---------------------------------------------------------------------------
+
+(deftest inherit-requirements-test
+  (let [env (fn [v] {:envDef {:V v}})]
+    (testing "process > step > workflow for the same requirement class"
+      (is (= (env "tool")
+             (get-in (wf/inherit-requirements {:requirements {:EnvVarRequirement (env "wf")}}
+                                              {:requirements {:EnvVarRequirement (env "step")}}
+                                              {:requirements [(assoc (env "tool") :class "EnvVarRequirement")]})
+                     [:requirements :EnvVarRequirement])))
+      (is (= (env "step")
+             (get-in (wf/inherit-requirements {:requirements {:EnvVarRequirement (env "wf")}}
+                                              {:requirements {:EnvVarRequirement (env "step")}}
+                                              {})
+                     [:requirements :EnvVarRequirement]))))
+    (testing "an inherited requirement overrides the process's hint of that class"
+      (let [t (wf/inherit-requirements {}
+                                       {:requirements {:EnvVarRequirement (env "step")}}
+                                       {:hints [(assoc (env "hint") :class "EnvVarRequirement")
+                                                {:class "ResourceRequirement" :coresMin 2}]})]
+        (is (= (env "step") (get-in t [:requirements :EnvVarRequirement])))
+        (is (nil? (get-in t [:hints :EnvVarRequirement])))
+        (is (= {:coresMin 2} (get-in t [:hints :ResourceRequirement])))))))
