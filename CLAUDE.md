@@ -193,6 +193,14 @@ machine), `--backend {cwljava,clojure,schema-salad-tool}`,
 `--log-file PATH`, `--progress`/`--no-progress`, `-v/--verbose`, `-q/--quiet`,
 `--help`, `-V/--version`.
 
+Startup: `build.clj` AOT-compiles **every** namespace under `src/` (several are
+loaded lazily via `requiring-resolve`, which would otherwise compile from
+source at runtime), and `bin/cwl-runner` uses an auto-created AppCDS archive
+(`<jar>.jsa`) — together ~3x faster CLI startup. Extra JVM flags:
+`$FLEUR_JAVA_OPTS`. Namespaces resolved lazily must be loaded before any
+concurrency starts (`fleur.engine/with-run` does this) — concurrent
+`requiring-resolve` can return an unbound var.
+
 ### Run feedback / logging (`fleur.log`, Telemere)
 Runs emit structured feedback through `fleur.log` (built on Telemere). Two
 sinks:

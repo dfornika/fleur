@@ -39,6 +39,7 @@ Keep it current: tick items off and update the scoreboard as work lands.
 |------------|--------------|----------|-------------------|----------|------------------|
 | 2026-12-04 | 84/378 (22%)  | —        | —                 | —        | Phase 0 baseline (corrected: the first harness over-counted 26 phantom passes from junit.xml) |
 | 2026-12-04 | 303/378 (80%) | 76/84    | 173/195           | 122/173  | WP-ENGINE + WP-CLT-1 |
+| 2026-12-04 | 350/378 (92%) | 76/84    | 176/195           | 166/173  | + WP-RESUME, WP-WF-1; full suite now ~6 min (was ~12) |
 
 ## Phase 0: Measure ✅
 - ✅ `scripts/conformance.sh` + committed baseline `conformance/passing.txt`.
