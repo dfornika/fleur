@@ -299,19 +299,27 @@ report/`fleur log` work so those build on the same navigation model.
   state. This is the source for 6a (handle, datafy/nav), 6c (`snapshot`,
   `subscribe`), and Phase 4's trace file and `fleur log`.
 
-### 6a. Navigable run state (datafy/nav) + Portal
-- A **run handle** returned by the library API (`fleur.api/run!`, async): a
-  derefable view of the live run state (status, steps, scatter jobs, tasks,
-  counts) plus `await`/`cancel!`. The existing run context and log signals are
-  the raw material.
-- `Datafiable`/`Navigable` on the handle and its parts, one level at a time:
-  run → steps → scatter jobs → tasks → work dir → `.command.sh`/`.command.run`,
-  stderr/stdout, `.task.edn`, staged inputs, output files → contents (lazy,
-  size-capped). Past runs from `fleur.history` navigate the same way.
-- Works in any datafy/nav browser: `(tap> run)` in Portal (already a dev
-  dependency; it watches atoms, so the view is live), Reveal, Morse, or plain
-  `clojure.datafy` at the REPL.
-- Docs: "Exploring a run from the REPL".
+### 6a. Navigable run state (datafy/nav) + Portal ✅
+- `fleur.api/run!` starts a run in the background and returns a **handle**:
+  `@h` is the live state (navigable), `status`, `result` (blocks; throws on
+  failure), `cancel!` (honored even before the run starts; the run ends
+  `:cancelled`), `live` (an atom Portal watches). Inputs as a map, a job file
+  or CLI input flags (`["--samples" "sheet.csv"]`).
+- datafy/nav: run → `:steps` (each with its sub-steps and tasks) → task →
+  `:files` (`.command.sh`, `.command.run`, stdout/stderr/log, `.task.edn`,
+  `.outputs.edn`, `out/`) → contents (size-capped); run → `:files`
+  (`run.edn`, `inputs.json`, `events.jsonl`).
+- Provenance: `task-start` records each task's input files and a new
+  `task-outputs` event its output files (path, size, mtime, checksum), for
+  executed and cached tasks; navigating from a task input lands on the task
+  that produced it.
+- Past runs: `runs`, `load-run` (replayed from `events.jsonl`) behave like
+  live handles. Timeline: `events`, `states`, `state-at` (by event number or
+  time) to scrub through a run.
+- Docs: `docs/repl.md` ("Exploring a run from the REPL").
+- Still to do: the final output object in the event log (a past run's
+  `result` is nil), per-task resource usage (local `/usr/bin/time`, SLURM
+  `sacct`) — wanted for the cockpit's live view.
 
 ### 6b. REPL-driven pipeline development
 - From a REPL: inspect a failed task as data, edit the tool/workflow, and

@@ -93,8 +93,20 @@ The codebase is organized into these namespaces:
   one lock. The state (run, counts, workflows/steps by path with scatter
   progress, tasks by work dir with status/exit/job id/queue state, images,
   warnings) uses only event timestamps, so `replay` of the file rebuilds the
-  exact live state. The run context carries the sink as `:events`; library
+  exact live state. Tasks carry provenance: `:inputs` (from `task-start`)
+  and `:outputs` (the `task-outputs` event after binding, also for cached
+  tasks) as `fleur.task/file-manifest` entries (param, path, size, mtime,
+  checksum). The run context carries the sink as `:events`; library
   callers can pass their own atom as `:fleur.events/state`.
+- `fleur.api`: the REPL/library API (see `docs/repl.md`). `run!` starts a
+  run on a future and returns a `RunHandle` (fields read via `ILookup`, so
+  handles survive a reload): `@h` = the live state with datafy/nav
+  metadata, `status`, `result`, `error`, `cancel!` (via the engine's
+  `::on-start` callback + `engine/cancel-run!`; run status `:cancelled`),
+  `live` (an atom for Portal). Inputs: a map, a job file, or CLI input flags.
+  `state-view`/`step-view`/`task-view`/`file-view` attach `nav`: run →
+  steps/tasks → work-dir files → contents (capped), task input → producing
+  task. `runs`/`load-run` (replayed history), `events`/`states`/`state-at`.
 - `fleur.workdir`: Nextflow-style task directories
   `<workdir>/<hh>/<rest-of-hash>/` holding `.command.sh` (shell-quoted argv,
   `exec`ed), `.command.run` (self-contained bash wrapper: cd into `out/`,
@@ -362,7 +374,8 @@ Test files live in `test/`: `fleur.command-line-tool-test`,
 (hashing, work-dir layout, failure report, outdir publishing), `fleur.cache-test`
 (`--resume`: hits/misses, partial workflow resume, scatter reorder, deep
 hashing, output validation, failed tasks, concurrent runs, history), and
-`fleur.benchmark-test`, `fleur.events-test` (reducer, JSON round trip, replay = live state,
+`fleur.benchmark-test`, `fleur.api-test` (handle, nav, provenance, timeline,
+history, cancel), `fleur.events-test` (reducer, JSON round trip, replay = live state,
 failed/resumed/concurrent runs), `fleur.inputs-test` (flags, samplesheets, discovery,
 templates, and a samplesheet-driven run recording `inputs.json`);
 `fleur.workflow-test` also covers scheduler concurrency

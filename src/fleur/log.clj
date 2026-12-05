@@ -58,7 +58,7 @@
      :completed (get-in state [:counts :steps-done] 0)
      :run-start (or (get-in state [:workflows "" :start]) (get-in state [:run :start]) 0)
      :done? (boolean (or (get-in state [:workflows "" :end])
-                         (#{:succeeded :failed} (get-in state [:run :status]))))
+                         (#{:succeeded :failed :cancelled} (get-in state [:run :status]))))
      :running (vec (for [k (:step-order state)
                          :let [s (get steps k)]
                          :when (= :running (:status s))]
@@ -319,6 +319,15 @@
                        (when run-msecs (str " (" (fmt-dur run-msecs) ")"))
                        " " workdir)}))
 
+(defn task-outputs!
+  "A task's outputs were bound: the files it produced (path, size,
+   checksum), for provenance. Recorded in the event log; debug on stderr."
+  [{:keys [step outputs] :as data}]
+  (events/record! ::task-outputs data)
+  (t/event! ::task-outputs
+            {:level :debug :data data
+             :msg (str "task " step " → " (count outputs) " output file(s)")}))
+
 (defn resources-clamped!
   "A task requested more cores/RAM than the executor's whole budget and was
    clamped to it."
@@ -435,7 +444,7 @@
   [{:keys [name status executed cached run-msecs] :as data}]
   (events/record! ::run-summary data)
   (t/event! ::run-summary
-            {:level (if (= status :failed) :error :info) :data data
+            {:level (case status :failed :error :cancelled :warn :info) :data data
              :msg (str "run " name " " (clojure.core/name status) " · "
                        executed " task" (when (not= 1 executed) "s") " executed, "
                        cached " cached"
