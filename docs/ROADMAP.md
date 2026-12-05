@@ -268,3 +268,71 @@ example (the variant-calling workflow over several samples).
 ## Phase 5 (stretch): AWS Batch
 - S3 staging layer (inputs/outputs as `s3://` URIs), Batch job definitions and
   queues, a wrapper that stages in/out on the worker, and spot-retry handling.
+
+## Phase 6: Clojure-native — a pipeline run is a value you can hold
+
+The idea that sets Fleur apart from other engines: a run's live state is
+plain, immutable data that you can hold in a REPL, browse with datafy/nav,
+query, and act on. The task-as-data design (Phase 1) already makes most of
+this cheap. Order matters: each step is useful on its own. Not gated on
+Phase 5: 6a/6b can start any time, and 6c should land before the Phase 4
+report/`fleur log` work so those build on the same navigation model.
+
+### 6a. Navigable run state (datafy/nav) + Portal
+- A **run handle** returned by the library API (`fleur.api/run!`, async): a
+  derefable view of the live run state (status, steps, scatter jobs, tasks,
+  counts) plus `await`/`cancel!`. The existing run context and log signals are
+  the raw material.
+- `Datafiable`/`Navigable` on the handle and its parts, one level at a time:
+  run → steps → scatter jobs → tasks → work dir → `.command.sh`/`.command.run`,
+  stderr/stdout, `.task.edn`, staged inputs, output files → contents (lazy,
+  size-capped). Past runs from `fleur.history` navigate the same way.
+- Works in any datafy/nav browser: `(tap> run)` in Portal (already a dev
+  dependency; it watches atoms, so the view is live), Reveal, Morse, or plain
+  `clojure.datafy` at the REPL.
+- Docs: "Exploring a run from the REPL".
+
+### 6b. REPL-driven pipeline development
+- From a REPL: inspect a failed task as data, edit the tool/workflow, and
+  `rerun!` from that step; the cache reuses unchanged upstream tasks, so the
+  loop is seconds, not a fresh run.
+- Helpers: `(task run "align")`, `(rerun! run {:from "call"})`, `(retry!
+  task {:mem "32G"})`, `(shell-cmd task)` (copy-pasteable command to rerun by
+  hand).
+
+### 6c. Event stream + attach/detach
+- The engine stays headless and publishes run state as a value plus an event
+  stream (step/task lifecycle, executor/SLURM state, resource use).
+- A small local protocol (socket in the run's history dir, or nREPL) so a
+  client can `fleur attach <run>` to a run in another process, and detach
+  without affecting it. Cluster pattern: start the run in tmux on the head
+  node, attach from anywhere. Controls go over the same channel (cancel,
+  retry, pause/resume scheduling, change a step's settings for new tasks).
+
+### 6d. Cockpit TUI (`fleur attach` / `fleur run --tui`)
+- A k9s-style live view over the same navigation model (it is, in effect, a
+  datafy/nav browser with opinions): DAG/step list with status and scatter
+  progress, task table filtered by status, tailing stderr pane, SLURM
+  pending/running counts and job states, resource use per task, run summary.
+- Actions at a keypress or click: cancel a task/step, retry with more memory or
+  time, pause/resume scheduling, open a shell in a task's work dir, copy the
+  command, jump to outputs, drill into any value (nav).
+- Full mouse support; must work over SSH and in tmux. Candidate libraries:
+  Lanterna, JLine 3 (spike both early against a real SSH session). Startup
+  time doesn't matter here (long-running).
+- The plain stderr view stays the default (batch/CI friendly).
+
+### 6e. Other Clojure-native ideas
+- **CWL as Clojure data**: author workflows as EDN + ordinary functions
+  (`(defn bwa-step [ref reads] ...)`), emitting standard CWL YAML, so you get
+  Nextflow-style programmability while the result stays portable to cwltool,
+  Toil, Arvados.
+- **Datalog over run history and provenance** (Datascript/Datalevin): "which
+  runs used this reference?", "which steps took >1h this month?", "what
+  produced this VCF?". Export CWLProv / RO-Crate from the same data.
+- **Malli schemas from CWL types**: one translation that drives CLI-flag and
+  samplesheet coercion (Phase 4a), humanized validation errors, JSON Schema
+  export, and with test.check **generative testing of tools** (generated valid
+  inputs: never crashes; two versions give the same outputs).
+- **Clerk notebook run reports**: a live, extensible report (timeline, DAG,
+  task table) over the run data, as an option for the Phase 4 report.
