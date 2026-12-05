@@ -300,27 +300,53 @@ report/`fleur log` work so those build on the same navigation model.
   task {:mem "32G"})`, `(shell-cmd task)` (copy-pasteable command to rerun by
   hand).
 
-### 6c. Event stream + attach/detach
+### 6c. Run protocol + attach/detach
 - The engine stays headless and publishes run state as a value plus an event
   stream (step/task lifecycle, executor/SLURM state, resource use).
-- A small local protocol (socket in the run's history dir, or nREPL) so a
-  client can `fleur attach <run>` to a run in another process, and detach
-  without affecting it. Cluster pattern: start the run in tmux on the head
-  node, attach from anywhere. Controls go over the same channel (cancel,
-  retry, pause/resume scheduling, change a step's settings for new tasks).
+- A small, **language-neutral** protocol, so clients need not be Clojure:
+  JSON lines (or JSON-RPC 2.0) over a Unix socket in the run's history dir
+  (`.fleur/runs/<id>/control.sock`), optional TCP. Versioned from day one
+  (`hello` handshake with protocol version + capabilities).
+- Messages: `snapshot` (current run state), `subscribe` (event stream),
+  `nav {path}` (expand one level), `read {path, offset, limit}` (tail/page a
+  work-dir file), `action` (cancel task/step, retry with overrides,
+  pause/resume scheduling, change a step's settings for new tasks).
+- **datafy/nav over the wire**: every node has a stable path, e.g.
+  `["steps" "align" "tasks" 3 "files" "stderr"]`. In-process that path is a
+  chain of `nav` calls; over the wire it is a `nav` request, so clients load
+  children lazily. One navigation model serves the REPL, Portal, the cockpit,
+  and later a web dashboard, editor integrations and scripts
+  (`fleur attach --json | jq`).
+- `fleur attach <run>` connects to a run in another process; detaching never
+  affects it. Cluster pattern: start the run in tmux on the head node, attach
+  from anywhere.
+- Spec the protocol in `docs/protocol.md`; a conformance-style test drives a
+  run through a socket client.
 
-### 6d. Cockpit TUI (`fleur attach` / `fleur run --tui`)
-- A k9s-style live view over the same navigation model (it is, in effect, a
-  datafy/nav browser with opinions): DAG/step list with status and scatter
-  progress, task table filtered by status, tailing stderr pane, SLURM
-  pending/running counts and job states, resource use per task, run summary.
+### 6d. Cockpit TUI (separate client)
+- A separate program speaking the 6c protocol, so it can use the best TUI
+  stack available rather than a JVM one (Lanterna/JLine 3 feel dated).
+  Pick by a short spike (a step list + task table + stderr tail + mouse, over
+  SSH and in tmux):
+  - **Go + Bubble Tea** (Charm: Lip Gloss, Bubbles): polished, Elm
+    architecture (close to re-frame), and a single static binary to copy to
+    a cluster head node. Leading candidate.
+  - **Python + Textual**: richest widgets (DataTable, Tree that maps onto
+    nav, CSS-like layout), excellent mouse support, can also serve in a
+    browser; deployment on clusters via `pipx`/`uv tool install`.
+  - Rust + Ratatui: capable but lower-level; only if there's another reason.
+- A k9s-style live view: DAG/step list with status and scatter progress, task
+  table filtered by status, tailing stderr pane, SLURM pending/running counts
+  and job states, resource use per task, run summary.
 - Actions at a keypress or click: cancel a task/step, retry with more memory or
   time, pause/resume scheduling, open a shell in a task's work dir, copy the
   command, jump to outputs, drill into any value (nav).
-- Full mouse support; must work over SSH and in tmux. Candidate libraries:
-  Lanterna, JLine 3 (spike both early against a real SSH session). Startup
-  time doesn't matter here (long-running).
-- The plain stderr view stays the default (batch/CI friendly).
+- Launch: `fleur attach <run>` execs the cockpit binary when installed
+  (`fleur run --tui` starts the run and attaches). The plain stderr view stays
+  the default (batch/CI friendly).
+- Cost: a second codebase and a protocol to version; keep the protocol small
+  and data-shaped. Location (this repo under `cockpit/` vs its own repo) to
+  decide with the spike.
 
 ### 6e. Other Clojure-native ideas
 - **CWL as Clojure data**: author workflows as EDN + ordinary functions
