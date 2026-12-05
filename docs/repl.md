@@ -66,7 +66,8 @@ shape): `:run`, `:counts`, `:workflows`, `:steps`, `:tasks`, `:images` and
   sub-workflow steps included) and, for a sub-workflow, its `:steps`;
 - run → `:tasks` → a task: status, exit code, job id, resources, timings,
   `:inputs` and `:outputs` (the files it read and wrote: path, size, mtime,
-  checksum), and `:files` (`.command.sh`, `.command.run`, `.command.out`,
+  checksum), `:usage` (wall/user/sys seconds and max RSS in KiB, measured by
+  GNU time; not for Docker tasks), and `:files` (`.command.sh`, `.command.run`, `.command.out`,
   `.command.err`, `.command.log`, `.task.edn`, `.outputs.edn`, `out/`);
 - a file → its contents (text, at most 256 KiB); a directory → its entries;
 - a task input → **the task that produced it** (else the file's contents),
@@ -89,7 +90,8 @@ hand it is `(d/nav coll k (get coll k))`:
 ## Past runs
 
 Every run is recorded in `<workdir>/.fleur/runs/`. A past run comes back as a
-handle rebuilt from its `events.jsonl`, and it navigates the same way:
+handle rebuilt from its `events.jsonl`, and it navigates the same way
+(`api/result` gives a succeeded run's recorded output object):
 
 ```clojure
 (api/runs)                       ; newest first: name, status, start, tasks...

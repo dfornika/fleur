@@ -86,10 +86,16 @@
           (is (nil? (:reason r)))))
       (finally (ex/shutdown! exr)))))
 
+(def ^:private kill-job
+  ;; kill the wrapper (.command.run) itself, as SLURM kills the whole job: the
+  ;; tool's parent may be GNU time, not the wrapper
+  (str "p=$PPID; while [ \"$p\" -gt 1 ] && ! grep -q command.run /proc/$p/cmdline; "
+       "do p=$(ps -o ppid= -p $p | tr -d ' '); done; kill -9 $PPID $p"))
+
 (defn- killer
   "A task whose wrapper is killed (no .exitcode), ending in SLURM `state`."
   [state]
-  (make-task ["sh" "-c" (str "echo " state " > ../.fake-slurm-state; kill -9 $PPID")]))
+  (make-task ["sh" "-c" (str "echo " state " > ../.fake-slurm-state; " kill-job)]))
 
 (deftest killed-without-exitcode-test
   (let [[exr _] (make-exr)]
@@ -105,7 +111,7 @@
           (is (true? (:timed-out? r)))))
       (testing "a bare FAILED with slurmstepd's memory-limit message in the job log: :oom, promptly"
         (let [t0 (System/currentTimeMillis)
-              r (result (ex/submit! exr (make-task ["sh" "-c" "echo 'slurmstepd-n1: error: Exceeded job memory limit' >> ../.command.log; kill -9 $PPID"])))]
+              r (result (ex/submit! exr (make-task ["sh" "-c" (str "echo 'slurmstepd-n1: error: Exceeded job memory limit' >> ../.command.log; " kill-job)])))]
           (is (= :oom (:reason r)))
           (is (= "FAILED" (:state r)))
           (is (< (- (System/currentTimeMillis) t0) 2500) "no wait for exitcodeReadTimeout")))

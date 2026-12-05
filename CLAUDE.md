@@ -96,7 +96,9 @@ The codebase is organized into these namespaces:
   exact live state. Tasks carry provenance: `:inputs` (from `task-start`)
   and `:outputs` (the `task-outputs` event after binding, also for cached
   tasks) as `fleur.task/file-manifest` entries (param, path, size, mtime,
-  checksum). The run context carries the sink as `:events`; library
+  checksum), and `:usage` (`fleur.workdir/read-usage`: GNU time in
+  `.command.run` writes `.command.usage`; not under Docker). A successful
+  run records its output object (`run-outputs` → `[:run :outputs]`). The run context carries the sink as `:events`; library
   callers can pass their own atom as `:fleur.events/state`.
 - `fleur.api`: the REPL/library API (see `docs/repl.md`). `run!` starts a
   run on a future and returns a `RunHandle` (fields read via `ILookup`, so

@@ -46,6 +46,7 @@
    :log         ".command.log"
    :exitcode    ".exitcode"
    :timedout    ".timedout"
+   :usage       ".command.usage"
    :task        ".task.edn"
    :outputs     ".outputs.edn"
    :outdir      "out"
@@ -131,6 +132,29 @@
   [name]
   (str "\"$task_dir\"/" (shell-quote name)))
 
+(defn- measure-usage?
+  "Measure a task's resource usage with GNU time: not under Docker (the
+   container is the daemon's child, not ours)."
+  [container container-argv]
+  (or (nil? container-argv)
+      (= :apptainer (some-> (:engine container) name keyword))))
+
+(defn read-usage
+  "The resource usage GNU time recorded in `dir`'s `.command.usage`, as
+   `{:wall-secs :user-secs :sys-secs :max-rss-kib}`, or nil. (time prefixes
+   a line about a non-zero exit or a signal; the numbers are on the last
+   line.)"
+  [dir]
+  (let [f (io/file (path dir :usage))]
+    (when (.isFile f)
+      (try
+        (let [line (last (remove str/blank? (str/split-lines (slurp f))))
+              [e u s m] (str/split (str/trim (str line)) #"\s+")]
+          (when m
+            {:wall-secs (parse-double e) :user-secs (parse-double u)
+             :sys-secs (parse-double s) :max-rss-kib (parse-long m)}))
+        (catch Exception _ nil)))))
+
 (defn render-command-run
   "The `.command.run` wrapper for `task`: a self-contained bash script that
 
@@ -149,9 +173,14 @@
    ToolTimeLimit is honoured to the second wherever the wrapper runs; a
    time-out leaves exit 124 plus a `.timedout` marker.
 
+   Resource usage: unless the task runs under Docker (whose containers are
+   not children of the wrapper), the command runs under GNU `time` when
+   `/usr/bin/time` works, writing wall/user/sys seconds and max RSS (KiB) to
+   `.command.usage` (see `read-usage`).
+
    `container-argv` is the full container invocation (prefix + tool argv), as
    produced by `fleur.container/wrap-argv`, or nil for local execution."
-  [{:keys [dir label hash env stdin stdout stderr wrapper-time-limit]} container-argv]
+  [{:keys [dir label hash env stdin stdout stderr wrapper-time-limit container]} container-argv]
   (str "#!/bin/bash\n"
        "# fleur task wrapper: " label "\n"
        "# hash: " hash "\n"
@@ -161,6 +190,11 @@
        (when (and (nil? container-argv) (seq env))
          (apply str (for [[k v] (sort-by key env)]
                       (str "export " k "=" (shell-quote v) "\n"))))
+       (when (measure-usage? container container-argv)
+         (str "usage=()\n"
+              "if /usr/bin/time -f '' true 2>/dev/null; then usage=(/usr/bin/time -o \"$task_dir\"/" (:usage file-names)
+              " -f '%e %U %S %M'); fi\n"
+              "${usage[@]+\"${usage[@]}\"} "))
        (when wrapper-time-limit
          (str "timeout -k 10 " (long wrapper-time-limit) " "))
        (if container-argv

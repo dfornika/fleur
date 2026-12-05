@@ -398,7 +398,7 @@
                                             (name (status-of state))
                                             (some->> (get-in state [:run :error]) (str ": ")))
                                        {:fleur/error :run :state (status-of state)})}
-                      {:value nil}))
+                      {:value (get-in state [:run :outputs])}))
     (let [ep (promise)] (deliver ep nil)
          (RunHandle. run-id workdir (atom state) result ep (atom false)))))
 

@@ -23,7 +23,8 @@
       :updated <ms>
       :run     {:run-id :name :status (:running|:succeeded|:failed|:cancelled)
                 :start :end :msecs :workdir :executor :container-engine
-                :cache-mode :resumed-from :profiles :error}
+                :cache-mode :resumed-from :profiles :error
+                :outputs}                ; the output object, on success
       :counts  {:steps-total :steps-done :tasks-executed :tasks-cached
                 :tasks-failed :retries}
       :workflows {\"<path>\" {:path [..] :name :n-steps :start :end :msecs}}
@@ -36,6 +37,7 @@
                              :status (:submitted|:queued|:running|:succeeded|
                                       :failed|:retried|:cached|:cancelled)
                              :job-id :queue (:pending|:running) :reason
+                             :usage {:wall-secs :user-secs :sys-secs :max-rss-kib}
                              :inputs  [{:param :class :path :size :mtime :checksum}]
                              :outputs [{:param :class :path :size :checksum}]}}
       :task-order [\"<workdir>\" ...]
@@ -135,6 +137,9 @@
                           (:error d) (assoc :error (:error d))))
           (#{:failed :cancelled} status) end-open))
 
+      "run-outputs"
+      (assoc-in state [:run :outputs] (:outputs d))
+
       "workflow-start"
       (let [k (path-key (:path d))]
         (-> state
@@ -206,7 +211,8 @@
                          (cond-> {:status (if ok? :succeeded :failed) :exit (:exit d)
                                   :end t :msecs (:run-msecs d) :queue nil}
                            (:job-id d) (assoc :job-id (:job-id d))
-                           (:reason d) (assoc :reason (kw (:reason d)))))
+                           (:reason d) (assoc :reason (kw (:reason d)))
+                           (:usage d) (assoc :usage (:usage d))))
             (update-in [:counts :tasks-executed] inc)))
 
       "task-cached"
