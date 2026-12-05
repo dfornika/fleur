@@ -190,8 +190,9 @@ command_line_tool 194/195):
   (cwltool doesn't either).
 - `networkaccess` failed only in the cloud sandbox (the HTTPS proxy's
   self-signed certificate breaks the redirect); run locally with Docker it
-  passes (2026-12-05: 378/378). Under `--container-engine apptainer`, 5 tests
-  still fail from an `apptainer run` argument-quoting bug.
+  passes (2026-12-05: 378/378). Under `--container-engine apptainer` it is
+  378/378 as well since `--no-eval` (the image runscript used to re-`eval`
+  the argv, losing quotes).
 
 ## Phase 3: HPC (main deployment target) ✅
 - ✅ **WP-APPTAINER**: Apptainer/Singularity runtime (`fleur.apptainer`):

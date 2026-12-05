@@ -23,7 +23,7 @@
                  jobNamePrefix, user, commands: {sbatch, squeue, sacct,
                  scancel, scontrol}}
      container: {engine: docker|apptainer|singularity|none,
-                 apptainer: {binary, cacheDir, runOptions, containall,
+                 apptainer: {binary, cacheDir, runOptions, containall, noEval,
                              cleanenv, binds, network, nv, pullRetries,
                              pullTimeout, dockerDaemonFallback}}
      retry:     {maxRetries, retryOn, memoryFactor, timeFactor, maxMemory,
@@ -189,6 +189,7 @@
                            :runOptions :args
                            :containall :bool
                            :cleanenv :bool
+                           :noEval :bool
                            :binds :strings
                            :network (one-of "isolate" "host")
                            :nv (one-of "auto" "always" "never")
