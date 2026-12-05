@@ -275,7 +275,7 @@ The idea that sets Fleur apart from other engines: a run's live state is
 plain, immutable data that you can hold in a REPL, browse with datafy/nav,
 query, and act on. The task-as-data design (Phase 1) already makes most of
 this cheap. Order matters: each step is useful on its own. Not gated on
-Phase 5: 6a/6b can start any time, and 6c should land before the Phase 4
+Phase 5: 6a/6b can start any time, and 6a should land before the Phase 4
 report/`fleur log` work so those build on the same navigation model.
 
 ### 6a. Navigable run state (datafy/nav) + Portal
