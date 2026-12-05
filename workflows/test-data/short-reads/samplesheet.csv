@@ -1,0 +1,5 @@
+id,r1,r2
+sampleA,fastq/sampleA_R1.fastq.gz,fastq/sampleA_R2.fastq.gz
+sampleB,fastq/sampleB_R1.fastq.gz,fastq/sampleB_R2.fastq.gz
+sampleC,fastq/sampleC_R1.fastq.gz,fastq/sampleC_R2.fastq.gz
+sampleD,fastq/sampleD_R1.fastq.gz,

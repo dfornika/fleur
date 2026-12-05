@@ -28,7 +28,7 @@ The dependency graph is a branching DAG (not strictly linear): `bwa index` and
 | `bcftools-mpileup.cwl` | `bcftools mpileup` — genotype likelihoods → BCF |
 | `bcftools-call.cwl` | `bcftools call` — call variants → VCF |
 | `variant-calling.cwl` | the workflow wiring the tools together |
-| `variant-calling-job.yml` | an example input job (edit the paths) |
+| `variant-calling-job.yml` | an example job: sampleA of the synthetic dataset in `../test-data/short-reads` |
 
 Variant calling itself uses **bcftools** (the samtools project's variant caller;
 `samtools mpileup` variant-calling is deprecated). The index files are carried
@@ -50,6 +50,9 @@ The final `variants` (VCF) output is printed to stdout as a JSON File object.
 Each tool declares a `DockerRequirement` using [StaPH-B](https://hub.docker.com/u/staphb)
 biocontainer images (`staphb/bwa:0.7.17`, `staphb/samtools:1.17`,
 `staphb/bcftools:1.17`) — adjust the tags to suit your environment. Running the
-pipeline therefore needs a reachable Docker daemon (and the ability to pull
-those images), plus a reference FASTA and FASTQ reads. Nothing in this directory
-is executed by Fleur's test suite; the tests only check that the CWL loads.
+pipeline therefore needs Docker or Apptainer (`--container-engine apptainer`)
+and the ability to pull those images. The example job uses the synthetic
+dataset in `../test-data/short-reads`; on sampleA it calls exactly the five
+planted SNPs (see `truth.tsv`). `bwa-mem.cwl` takes an optional `read_group`
+(`-R`), which `../multi-sample-variant-calling/` uses to name samples in a
+joint VCF. Nothing in this directory is executed by Fleur's test suite.

@@ -229,4 +229,14 @@
   :cwl         "benchmark/cmdline/stdout-type.cwl"
   :job         {}
   :project     {:out :contents}
-  :expected    {:out "shorthand stdout"}}]
+  :expected    {:out "shorthand stdout"}}
+
+ {:id          :read-qc
+  :feature     :scatter-records
+  :status      :supported
+  :description "workflows/read-qc: scatter over sample records (one single-end, no r2 key), python tools, cwl.output.json."
+  :cwl         "workflows/read-qc/read-qc.cwl"
+  :job         {:samples [{:id "sampleA" :r1 {:class "File" :path "workflows/test-data/short-reads/fastq/sampleA_R1.fastq.gz"} :r2 {:class "File" :path "workflows/test-data/short-reads/fastq/sampleA_R2.fastq.gz"}}
+                          {:id "sampleC" :r1 {:class "File" :path "workflows/test-data/short-reads/fastq/sampleC_R1.fastq.gz"} :r2 {:class "File" :path "workflows/test-data/short-reads/fastq/sampleC_R2.fastq.gz"}}
+                          {:id "sampleD" :r1 {:class "File" :path "workflows/test-data/short-reads/fastq/sampleD_R1.fastq.gz"}}]}
+  :expected    {:passed_samples ["sampleA" "sampleD"]}}]

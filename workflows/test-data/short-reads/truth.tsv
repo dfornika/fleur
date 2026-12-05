@@ -1,0 +1,17 @@
+sample	chrom	pos	ref	alt	kind
+sampleA	chr1	820	G	C	private
+sampleA	chr1	1500	T	G	shared
+sampleA	chr1	3333	G	C	private
+sampleA	chr1	7200	C	G	shared
+sampleA	chr1	9100	G	A	private
+sampleB	chr1	1500	T	A	shared
+sampleB	chr1	2048	G	A	private
+sampleB	chr1	5555	T	C	private
+sampleB	chr1	7200	C	T	shared
+sampleC	chr1	1500	T	C	shared
+sampleC	chr1	4200	C	T	private
+sampleC	chr1	7200	C	G	shared
+sampleC	chr1	8080	A	C	private
+sampleD	chr1	1500	T	A	shared
+sampleD	chr1	6400	T	G	private
+sampleD	chr1	7200	C	T	shared
