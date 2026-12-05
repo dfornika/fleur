@@ -4,6 +4,7 @@
    they need no handler plumbing and stay fast."
   (:require [clojure.test :refer [deftest testing is use-fixtures]]
             [taoensso.telemere :as t]
+            [fleur.events :as events]
             [fleur.log :as log]
             [fleur.process :as process]
             [fleur.preprocess :as pre]))
@@ -67,114 +68,122 @@
 ;;; Live progress display (pure state + rendering)
 ;;; ---------------------------------------------------------------------------
 
-(defn- sig [id data] {:id id :data data})
+(defn- state-of
+  "A run state (fleur.events) from [event-name data t] triples."
+  [evs]
+  (events/reduce-events (map-indexed (fn [i [e d t]] {:seq (inc i) :t t :event e :data d}) evs)))
 
-(deftest update-progress-test
-  (testing "folding a lifecycle event sequence yields the expected state"
-    (let [events [[(sig :fleur.log/workflow-start {:n-steps 3}) 1000]
-                  [(sig :fleur.log/step-start {:step "search" :class "CommandLineTool"}) 1000]
-                  [(sig :fleur.log/scatter-start {:step "search" :n 5 :method nil}) 1001]
-                  [(sig :fleur.log/scatter-progress {:step "search" :done 3 :n 5}) 1002]]
-          mid (reduce (fn [st [s now]] (log/update-progress st s now)) {} events)]
-      (is (= 3 (:total-steps mid)))
-      (is (= 0 (:completed mid)))
-      (is (= 1000 (:run-start mid)))
-      (is (= {"search" {:step "search" :class "CommandLineTool" :scatter {:done 3 :n 5}
-                        :start 1000}}
-             (:running mid)))
-      (is (= ["search"] (:order mid)))
-      (testing "step-done increments completed and removes the running step"
-        (let [after (log/update-progress mid (sig :fleur.log/step-done {:step "search"}) 1003)]
-          (is (= 1 (:completed after)))
-          (is (empty? (:running after)))
-          (is (empty? (:order after)))))
-      (testing "workflow-done marks the run finished"
-        (let [after (log/update-progress mid (sig :fleur.log/workflow-done {}) 1003)]
-          (is (true? (:done? after))))))))
-
-(deftest update-progress-concurrent-test
-  (testing "several steps can run at once, keyed by their unique :path"
-    (let [st (reduce (fn [st [s now]] (log/update-progress st s now))
-                     {}
-                     [[(sig :fleur.log/workflow-start {:n-steps 4}) 0]
-                      [(sig :fleur.log/step-start {:step "a" :path "a"}) 10]
-                      [(sig :fleur.log/step-start {:step "b" :path "b"}) 20]
-                      [(sig :fleur.log/scatter-start {:step "b" :path "b" :n 4}) 21]
-                      [(sig :fleur.log/step-done {:step "a" :path "a"}) 30]
-                      [(sig :fleur.log/step-start {:step "c" :path "c"}) 40]])]
-      (is (= 1 (:completed st)))
-      (is (= ["b" "c"] (:order st)))
-      (is (= {:done 0 :n 4} (get-in st [:running "b" :scatter])))))
-  (testing "a nested sub-workflow adds its steps and only the outer done ends the run"
-    (let [st (reduce (fn [st [s now]] (log/update-progress st s now))
-                     {}
-                     [[(sig :fleur.log/workflow-start {:n-steps 2}) 0]
-                      [(sig :fleur.log/step-start {:step "sub" :path "sub"}) 1]
-                      [(sig :fleur.log/workflow-start {:n-steps 3}) 2]
-                      [(sig :fleur.log/step-start {:step "x" :path "sub/x"}) 3]
-                      [(sig :fleur.log/step-done {:step "x" :path "sub/x"}) 4]
-                      [(sig :fleur.log/workflow-done {}) 5]])]
-      (is (= 5 (:total-steps st)))
-      (is (= 0 (:run-start st)) "the nested start does not reset the clock")
-      (is (not (:done? st)))
-      (is (= ["sub"] (:order st)))
-      (is (:done? (log/update-progress st (sig :fleur.log/workflow-done {}) 6))))))
+(deftest progress-view-test
+  (testing "the live view is derived from the shared run state"
+    (let [st (state-of [["run-start" {:name "r"} 900]
+                        ["workflow-start" {:n-steps 3 :path ""} 1000]
+                        ["step-start" {:step "search" :path "search" :class "CommandLineTool"} 1000]
+                        ["scatter-start" {:step "search" :path "search" :n 5} 1001]
+                        ["scatter-progress" {:step "search" :path "search" :done 3 :n 5} 1002]])
+          v (log/progress-view st)]
+      (is (= 3 (:total-steps v)))
+      (is (= 0 (:completed v)))
+      (is (= 1000 (:run-start v)))
+      (is (= [{:step "search" :scatter {:done 3 :n 5} :start 1000}] (:running v)))
+      (is (not (:done? v)))
+      (testing "step-done counts the step and drops it from the running list"
+        (let [v (log/progress-view (events/apply-event st {:t 1003 :event "step-done" :data {:path "search"}}))]
+          (is (= 1 (:completed v)))
+          (is (empty? (:running v)))))
+      (testing "the outermost workflow-done ends the live view"
+        (is (:done? (log/progress-view (events/apply-event st {:t 1003 :event "workflow-done" :data {:path ""}})))))))
+  (testing "concurrent steps (keyed by path) and nested sub-workflows"
+    (let [st (state-of [["workflow-start" {:n-steps 4 :path ""} 0]
+                        ["step-start" {:step "a" :path "a"} 10]
+                        ["step-start" {:step "b" :path "b"} 20]
+                        ["scatter-start" {:step "b" :path "b" :n 4} 21]
+                        ["step-done" {:step "a" :path "a"} 30]
+                        ["step-start" {:step "sub" :path "sub"} 40]
+                        ["workflow-start" {:n-steps 3 :path "sub"} 41]
+                        ["step-start" {:step "x" :path "sub/x"} 42]
+                        ["step-done" {:step "x" :path "sub/x"} 43]
+                        ["workflow-done" {:path "sub"} 44]])
+          v (log/progress-view st)]
+      (is (= 7 (:total-steps v)))
+      (is (= 2 (:completed v)))
+      (is (= 0 (:run-start v)) "a nested start does not reset the clock")
+      (is (not (:done? v)) "only the outermost workflow ends the run")
+      (is (= ["b" "sub"] (map :step (:running v))))
+      (is (= {:done 0 :n 4} (:scatter (first (:running v))))))))
 
 (deftest render-live-test
   (testing "a scattered step renders step name, tasks, step count, elapsed"
-    (let [state {:total-steps 3 :completed 1 :run-start 0
-                 :running {"search" {:step "search" :scatter {:done 3 :n 5}}}
-                 :order ["search"]}]
-      (is (= "[fleur] ⠋   search   tasks 3/5   2/3 steps   0:04"
-             (log/render-live state 4000)))))
+    (let [st (state-of [["workflow-start" {:n-steps 3 :path ""} 0]
+                        ["step-start" {:step "build" :path "build"} 0]
+                        ["step-done" {:path "build"} 1]
+                        ["step-start" {:step "search" :path "search"} 2]
+                        ["scatter-progress" {:path "search" :done 3 :n 5} 3]])]
+      (is (= "[fleur] ⠋   search   tasks 3/5   2/3 steps   0:04" (log/render-live st 4000)))))
   (testing "a non-scatter step omits the tasks segment"
-    (let [state {:total-steps 3 :completed 0 :run-start 0
-                 :running {"build_db" {:step "build_db" :scatter nil}}
-                 :order ["build_db"]}]
-      (is (= "[fleur] ⠋   build_db   1/3 steps   0:00"
-             (log/render-live state 812)))))
-  (testing "SLURM jobs: queue state counts (from task-state events, dropped on task-done)"
-    (let [sig (fn [id d] {:id id :data d})
-          st (reduce (fn [s [sg t]] (log/update-progress s sg t))
-                     {:total-steps 3 :completed 1 :run-start 0
-                      :running {"search" {:step "search" :scatter {:done 0 :n 3}}}
-                      :order ["search"]}
-                     [[(sig :fleur.log/task-state {:workdir "/w/a" :state :pending}) 1]
-                      [(sig :fleur.log/task-state {:workdir "/w/b" :state :pending}) 1]
-                      [(sig :fleur.log/task-state {:workdir "/w/c" :state :pending}) 1]
-                      [(sig :fleur.log/task-state {:workdir "/w/a" :state :running}) 2]
-                      [(sig :fleur.log/task-done {:workdir "/w/c"}) 3]])]
+    (let [st (state-of [["workflow-start" {:n-steps 3 :path ""} 0]
+                        ["step-start" {:step "build_db" :path "build_db"} 0]])]
+      (is (= "[fleur] ⠋   build_db   1/3 steps   0:00" (log/render-live st 812)))))
+  (testing "SLURM jobs: queue state counts (from task-state events, cleared on task-done)"
+    (let [st (state-of [["workflow-start" {:n-steps 3 :path ""} 0]
+                        ["step-start" {:step "build" :path "build"} 0]
+                        ["step-done" {:path "build"} 0]
+                        ["step-start" {:step "search" :path "search"} 0]
+                        ["scatter-start" {:path "search" :n 3} 0]
+                        ["task-state" {:workdir "/w/a" :state :pending} 1]
+                        ["task-state" {:workdir "/w/b" :state :pending} 1]
+                        ["task-state" {:workdir "/w/c" :state :pending} 1]
+                        ["task-state" {:workdir "/w/a" :state :running} 2]
+                        ["task-done" {:workdir "/w/c" :exit 0} 3]])]
       (is (= "[fleur] ⠋   search   tasks 0/3   2/3 steps   jobs: 1 pending · 1 running   0:04"
              (log/render-live st 4000)))))
   (testing "nothing running renders nothing"
-    (is (nil? (log/render-live {:total-steps 3 :completed 3 :running {} :order []} 10))))
+    (is (nil? (log/render-live (state-of [["workflow-start" {:n-steps 1 :path ""} 0]]) 10))))
   (testing "several running steps render a summary line plus one line each"
-    (let [state {:total-steps 4 :completed 1 :run-start 0
-                 :running {"a" {:step "a" :scatter {:done 1 :n 4} :start 1000}
-                           "b" {:step "b" :scatter nil :start 3000}}
-                 :order ["a" "b"]}]
+    (let [st (state-of [["workflow-start" {:n-steps 4 :path ""} 0]
+                        ["step-start" {:step "z" :path "z"} 0]
+                        ["step-done" {:path "z"} 0]
+                        ["step-start" {:step "a" :path "a"} 1000]
+                        ["scatter-progress" {:path "a" :done 1 :n 4} 1000]
+                        ["step-start" {:step "b" :path "b"} 3000]])]
       (is (= (str "[fleur] ⠋   1/4 steps done   2 running   0:04\n"
                   "[fleur]     ▸ a   tasks 1/4   0:03\n"
                   "[fleur]     ▸ b   0:01")
-             (log/render-live state 4000))))))
+             (log/render-live st 4000))))))
 
 (deftest progress-handler-concurrent-test
-  (testing "the handler redraws a multi-line live block and clears it on stop"
+  (testing "the handler renders the run's state, redraws a multi-line block, clears it on stop"
     (let [w (java.io.StringWriter.)
           h (log/progress-handler w)
-          ev (fn [id data] {:id id :data data :msg_ (delay (name id))})]
-      (h (ev :fleur.log/workflow-start {:n-steps 2}))
-      (h (ev :fleur.log/step-start {:step "a" :path "a"}))
-      (h (ev :fleur.log/step-start {:step "b" :path "b"}))
-      (h (ev :fleur.log/step-done {:step "a" :path "a"}))
-      (h (ev :fleur.log/step-done {:step "b" :path "b"}))
-      (h (ev :fleur.log/workflow-done {}))
+          snk (events/sink {:run-id "test"})]
+      (binding [events/*sink* snk]
+        (doseq [[id data] [[:workflow-start {:n-steps 2 :path ""}]
+                           [:step-start {:step "a" :path "a"}]
+                           [:step-start {:step "b" :path "b"}]
+                           [:step-done {:step "a" :path "a"}]
+                           [:step-done {:step "b" :path "b"}]
+                           [:workflow-done {:path ""}]]]
+          (events/record! id data)
+          (h {:id (keyword "fleur.log" (name id)) :data data :msg_ (delay (name id))})))
       (h)
       (let [out (str w)]
         (is (re-find #"▸ a" out) "both steps got a live line")
         (is (re-find #"▸ b" out))
         (is (re-find #"\[fleur\] step-done" out) "finished steps print permanent lines")
-        (is (re-find #"\u001b\[1A" out) "the multi-line block is erased by moving up")))))
+        (is (re-find #"\u001b\[1A" out) "the multi-line block is erased by moving up"))))
+  (testing "outside a run it only prints permanent lines"
+    (let [w (java.io.StringWriter.)
+          h (log/progress-handler w)]
+      (h {:id :fleur.log/step-done :data {} :msg_ (delay "✓ x")})
+      (is (= "[fleur] ✓ x\n" (str w))))))
+
+(deftest log-events-are-recorded-test
+  (testing "every fleur.log event is also recorded into the bound run sink"
+    (let [snk (events/sink {:run-id "t"})]
+      (binding [events/*sink* snk]
+        (log/step-start! {:step "s" :path "s" :class "CommandLineTool"})
+        (log/scatter-progress! {:step "s" :path "s" :done 1 :n 2}))
+      (is (= 2 (:seq @(:state snk))))
+      (is (= {:done 1 :n 2} (get-in @(:state snk) [:steps "s" :scatter]))))))
 
 (deftest scatter-progress-event-test
   (testing "scatter-progress! carries the running done/total counts"

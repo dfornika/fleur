@@ -15,6 +15,7 @@
    `:data` (what the file/tools see)."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [fleur.events :as events]
             [taoensso.telemere :as t]))
 
 ;;; ---------------------------------------------------------------------------
@@ -31,66 +32,39 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Live progress display (TTY)
 ;;;
-;;; A stateful handler that renders a nextflow-style live view to stderr:
-;;; finished steps print permanent lines that scroll up, while a single live
-;;; line at the bottom tracks the in-progress step. The state model and line
-;;; rendering are pure (and unit-tested); the handler is a thin I/O wrapper.
+;;; A handler that renders a nextflow-style live view to stderr: finished steps
+;;; print permanent lines that scroll up, while a live block at the bottom
+;;; tracks the running steps. It keeps no state of its own: it renders the
+;;; current run's state (`fleur.events`, the same value the run handle and the
+;;; event log expose). `progress-view` and `render-live` are pure (and
+;;; unit-tested); the handler is a thin I/O wrapper.
 ;;; ---------------------------------------------------------------------------
 
-(def ^:private erase-line "\r[K")   ; CR + clear-to-end-of-line
+(def ^:private erase-line "\r\u001b[K")   ; CR + clear-to-end-of-line
 
 (def ^:private spinner-frames
   ["⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏"])
 
-(defn- step-key
-  "The key identifying one running step in the progress state: the event's
-   unique `:path` (distinguishes concurrent steps of the same name, e.g. inside
-   a scattered sub-workflow), falling back to its `:step` name."
-  [d]
-  (or (:path d) (:step d)))
-
-(defn update-progress
-  "Fold one signal into the progress state. Pure. `now` is epoch millis.
-   State:
-     {:total-steps n :completed k :run-start ms :depth d :done? bool
-      :running {key {:step :class :scatter {:done :n} :start ms}}
-      :order   [key ...]                  ; running steps, in start order
-      :jobs    {workdir :pending|:running}} ; batch-scheduler jobs (SLURM)
-   Several steps may run at once (dataflow scheduling). Nested sub-workflows add
-   their steps to `:total-steps`; the run is done when the outermost workflow
-   finishes."
-  [state signal now]
-  (let [d (:data signal)
-        k (step-key d)
-        drop-step (fn [s] (-> s
-                              (update :running dissoc k)
-                              (update :order (fn [o] (vec (remove #{k} o))))))]
-    (case (:id signal)
-      ::workflow-start   (if (pos? (:depth state 0))
-                           (-> state
-                               (update :total-steps (fnil + 0) (or (:n-steps d) 0))
-                               (update :depth inc))
-                           (assoc state :total-steps (:n-steps d) :completed 0
-                                  :running {} :order [] :run-start now
-                                  :depth 1 :done? false))
-      ::step-start       (-> state
-                             (assoc-in [:running k] {:step (:step d) :class (:class d)
-                                                     :scatter nil :start now})
-                             (update :order (fn [o] (conj (vec (remove #{k} o)) k))))
-      (::scatter-start
-       ::scatter-progress) (if (get-in state [:running k])
-                             (assoc-in state [:running k :scatter]
-                                       {:done (:done d 0) :n (:n d)})
-                             state)
-      (::step-done
-       ::step-skipped)   (-> state (update :completed (fnil inc 0)) drop-step)
-      ::task-state       (assoc-in state [:jobs (:workdir d)] (:state d))
-      ::task-done        (update state :jobs dissoc (:workdir d))
-      ::workflow-done    (let [depth (dec (:depth state 1))]
-                           (if (pos? depth)
-                             (assoc state :depth depth)
-                             (assoc state :depth 0 :done? true :running {} :order [])))
-      state)))
+(defn progress-view
+  "What the live block shows, from a run state (`fleur.events`):
+     {:total-steps n :completed k :run-start ms :done? bool
+      :running [{:step :scatter {:done :n} :start ms} ...]   ; in start order
+      :jobs    [:pending|:running ...]}                       ; batch jobs (SLURM)
+   Nested sub-workflows add their steps to the totals; the run is done when
+   the outermost workflow (path \"\") has finished, or the run has."
+  [state]
+  (let [steps (:steps state)]
+    {:total-steps (let [n (get-in state [:counts :steps-total])] (when (pos? (or n 0)) n))
+     :completed (get-in state [:counts :steps-done] 0)
+     :run-start (or (get-in state [:workflows "" :start]) (get-in state [:run :start]) 0)
+     :done? (boolean (or (get-in state [:workflows "" :end])
+                         (#{:succeeded :failed} (get-in state [:run :status]))))
+     :running (vec (for [k (:step-order state)
+                         :let [s (get steps k)]
+                         :when (= :running (:status s))]
+                     {:step (:name s) :scatter (some-> (:scatter s) (select-keys [:done :n]))
+                      :start (:start s)}))
+     :jobs (vec (keep :queue (vals (:tasks state))))}))
 
 (defn- fmt-elapsed [ms]
   (let [s (quot ms 1000)] (format "%d:%02d" (quot s 60) (mod s 60))))
@@ -100,20 +74,20 @@
   8)
 
 (defn render-live
-  "Render the live block for `state` at `now` (epoch millis), or nil when no
-   step is running. One running step renders as a single line
-   (`spinner  step  [tasks k/n]  i/N steps  elapsed`); several render as a
-   summary line followed by one line per running step (in start order, capped,
-   with a `… n more` line). Returns a string with no trailing newline."
+  "Render the live block for run state `state` (`fleur.events`) at `now`
+   (epoch millis), or nil when no step is running. One running step renders
+   as a single line (`spinner  step  [tasks k/n]  i/N steps  elapsed`);
+   several render as a summary line followed by one line per running step (in
+   start order, capped, with a `… n more` line). Returns a string with no
+   trailing newline."
   [state now]
-  (let [elapsed (max 0 (- now (:run-start state 0)))
+  (let [{:keys [total-steps completed run-start running jobs]} (progress-view state)
+        elapsed (max 0 (- now (or run-start 0)))
         frame   (nth spinner-frames (mod (quot elapsed 80) (count spinner-frames)))
-        total   (:total-steps state)
-        done    (:completed state 0)
-        running (keep (:running state) (:order state))
+        total   total-steps
+        done    completed
         tasks   (fn [scatter] (str "tasks " (:done scatter) "/" (:n scatter)))
         ;; batch-scheduler jobs (SLURM): how many wait in the queue / run
-        jobs    (vals (:jobs state))
         queue   (when (seq jobs)
                   (let [f (frequencies jobs)]
                     (str "jobs: " (get f :pending 0) " pending · " (get f :running 0) " running")))]
@@ -156,30 +130,34 @@
     ::cache-warning ::config-warning ::task-retry ::executor-warning})
 
 (defn progress-handler
-  "A Telemere handler fn that renders live progress to `writer` (stderr).
-   0-arity (stop) clears any live block so the cursor ends on a clean row."
+  "A Telemere handler fn that renders live progress to `writer` (stderr) from
+   the current run's state (`fleur.events/*sink*`). It must run synchronously
+   on the emitting thread (`:async false`): each event is recorded into the
+   run's state before its signal is created, and the sink binding is
+   thread-local. 0-arity (stop) clears any live block so the cursor ends on a
+   clean row."
   [writer]
-  (let [state (atom {:live-lines 0})]
+  (let [lines (atom 0)]
     (fn
       ([]
-       (locking state
-         (when (pos? (:live-lines @state))
-           (.write writer (erase-lines (:live-lines @state)))
+       (locking lines
+         (when (pos? @lines)
+           (.write writer (erase-lines @lines))
            (.flush writer)
-           (swap! state assoc :live-lines 0))))
+           (reset! lines 0))))
       ([signal]
-       (locking state
+       (locking lines
          (let [now  (System/currentTimeMillis)
-               perm (when (permanent-ids (:id signal)) (force (:msg_ signal)))]
-           (when (pos? (:live-lines @state)) (.write writer (erase-lines (:live-lines @state))))
+               perm (when (permanent-ids (:id signal)) (force (:msg_ signal)))
+               state (events/current-state)]
+           (when (pos? @lines) (.write writer (erase-lines @lines)))
            (when perm (.write writer (str "[fleur] " perm "\n")))
-           (swap! state update-progress signal now)
-           (let [s @state
-                 live (when-not (:done? s) (render-live s now))]
+           (let [live (when (and state (not (:done? (progress-view state))))
+                        (render-live state now))]
              (if live
                (do (.write writer ^String live)
-                   (swap! state assoc :live-lines (count (str/split-lines live))))
-               (swap! state assoc :live-lines 0)))
+                   (reset! lines (count (str/split-lines live))))
+               (reset! lines 0)))
            (.flush writer)))))))
 
 (defn init!
@@ -253,21 +231,25 @@
 ;;; ---------------------------------------------------------------------------
 
 (defn workflow-start! [{:keys [name n-steps] :as data}]
+  (events/record! ::workflow-start data)
   (t/event! ::workflow-start
             {:level :info :data data
              :msg (str "workflow " (or name "?") " · " n-steps " steps")}))
 
 (defn workflow-done! [{:keys [name run-msecs] :as data}]
+  (events/record! ::workflow-done data)
   (t/event! ::workflow-done
             {:level :info :data data
              :msg (str "workflow " (or name "?") " done (" (fmt-dur run-msecs) ")")}))
 
 (defn step-start! [{:keys [step class] :as data}]
+  (events/record! ::step-start data)
   (t/event! ::step-start
             {:level :info :data data
              :msg (str "▶ " step (when class (str " (" class ")")))}))
 
 (defn step-done! [{:keys [step run-msecs n-tasks] :as data}]
+  (events/record! ::step-done data)
   (t/event! ::step-done
             {:level :info :data data
              :msg (str "✓ " step
@@ -275,38 +257,45 @@
                        " (" (fmt-dur run-msecs) ")")}))
 
 (defn step-skipped! [{:keys [step] :as data}]
+  (events/record! ::step-skipped data)
   (t/event! ::step-skipped
             {:level :info :data data
              :msg (str "– " step " (skipped: when=false)")}))
 
 (defn scatter-start! [{:keys [step n method] :as data}]
+  (events/record! ::scatter-start data)
   (t/event! ::scatter-start
             {:level :debug :data data
              :msg (str "scatter " step ": " n " task" (when (not= 1 n) "s")
                        (when method (str " (" (clojure.core/name method) ")")))}))
 
 (defn scatter-progress! [{:keys [step done n] :as data}]
+  (events/record! ::scatter-progress data)
   (t/event! ::scatter-progress
             {:level :debug :data data
              :msg (str "scatter " step ": " done "/" n)}))
 
 (defn scatter-done! [{:keys [step n run-msecs] :as data}]
+  (events/record! ::scatter-done data)
   (t/event! ::scatter-done
             {:level :debug :data data
              :msg (str "scatter " step " done: " n " task" (when (not= 1 n) "s")
                        " (" (fmt-dur run-msecs) ")")}))
 
 (defn command! [{:keys [step argv] :as data}]
+  (events/record! ::command data)
   (t/event! ::command
             {:level :debug :data data
              :msg (str "$ " (str/join " " argv))}))
 
 (defn tool-stderr! [{:keys [step stderr] :as data}]
+  (events/record! ::tool-stderr data)
   (t/event! ::tool-stderr
             {:level :debug :data data
              :msg (str "stderr[" step "]: " (first (str/split-lines (str/trim stderr))))}))
 
 (defn tool-failed! [{:keys [step exit workdir timed-out?] :as data}]
+  (events/record! ::tool-failed data)
   (t/event! ::tool-failed
             {:level :error :data data
              :msg (str "✗ " step (if timed-out? " timed out" (str " exited " exit))
@@ -315,6 +304,7 @@
 (defn task-start!
   "A task (one CommandLineTool invocation) was submitted to the executor."
   [{:keys [step workdir] :as data}]
+  (events/record! ::task-start data)
   (t/event! ::task-start
             {:level :debug :data data
              :msg (str "task " step " → " workdir)}))
@@ -322,6 +312,7 @@
 (defn task-done!
   "A task finished (successfully or not); carries its exit code and work dir."
   [{:keys [step exit workdir run-msecs] :as data}]
+  (events/record! ::task-done data)
   (t/event! ::task-done
             {:level :debug :data data
              :msg (str "task " step " exit " exit
@@ -332,6 +323,7 @@
   "A task requested more cores/RAM than the executor's whole budget and was
    clamped to it."
   [{:keys [step requested clamped] :as data}]
+  (events/record! ::resources-clamped data)
   (t/event! ::resources-clamped
             {:level :warn :data data
              :msg (str "! " step " requests " (:cores requested) " cores / "
@@ -339,6 +331,7 @@
                        " cores / " (:ram clamped) " MiB (the executor budget)")}))
 
 (defn image-pull! [{:keys [image] :as data}]
+  (events/record! ::image-pull data)
   (t/event! ::image-pull
             {:level :info :data data
              :msg (str "pulling image " image)}))
@@ -349,6 +342,7 @@
   "A top-level run started: its generated name, run (session) id and, when
    resuming, the run it resumes."
   [{:keys [name run-id resumed-from cache-mode executor container-engine profiles] :as data}]
+  (events/record! ::run-start data)
   (t/event! ::run-start
             {:level :info :data data
              :msg (str "run " name " (session " run-id ")"
@@ -361,6 +355,7 @@
 (defn config-warning!
   "Something about the run configuration the user should know."
   [{:keys [message] :as data}]
+  (events/record! ::config-warning data)
   (t/event! ::config-warning
             {:level :warn :data data
              :msg (str "! " message)}))
@@ -377,6 +372,7 @@
   "A failed task is retried (attempt `attempt` of `max-attempts`), possibly
    with escalated resources."
   [{:keys [step attempt max-attempts reason exit resources] :as data}]
+  (events/record! ::task-retry data)
   (t/event! ::task-retry
             {:level :warn :data data
              :msg (str "↻ " step " failed ("
@@ -387,6 +383,7 @@
 (defn task-submitted!
   "A task was submitted to a batch scheduler as job `job-id`."
   [{:keys [step job-id workdir] :as data}]
+  (events/record! ::task-submitted data)
   (t/event! ::task-submitted
             {:level :debug :data data
              :msg (str "job " job-id " ← " step " (" workdir ")")}))
@@ -394,6 +391,7 @@
 (defn task-state!
   "A batch job changed queue state (`:pending`, `:running`)."
   [{:keys [step job-id state] :as data}]
+  (events/record! ::task-state data)
   (t/event! ::task-state
             {:level :debug :data data
              :msg (str "job " job-id " " step " " (clojure.core/name state))}))
@@ -401,6 +399,7 @@
 (defn executor-warning!
   "A transient executor problem (e.g. a failed squeue poll or sbatch retry)."
   [{:keys [message] :as data}]
+  (events/record! ::executor-warning data)
   (t/event! ::executor-warning
             {:level :warn :data data
              :msg (str "! " message)}))
@@ -408,6 +407,7 @@
 (defn image-ready!
   "A container image is available (e.g. an Apptainer SIF in the cache)."
   [{:keys [image path] :as data}]
+  (events/record! ::image-ready data)
   (t/event! ::image-ready
             {:level :debug :data data
              :msg (str "image " image " → " path)}))
@@ -415,6 +415,7 @@
 (defn task-cached!
   "A task was not executed: an identical earlier task's outputs were reused."
   [{:keys [step workdir] :as data}]
+  (events/record! ::task-cached data)
   (t/event! ::task-cached
             {:level :info :data data
              :msg (str "↺ " step " (cached)")}))
@@ -423,6 +424,7 @@
   "Something about caching/resume the user should know (no previous run, a
    recording failure, mismatched cache modes)."
   [{:keys [message] :as data}]
+  (events/record! ::cache-warning data)
   (t/event! ::cache-warning
             {:level :warn :data data
              :msg (str "! " message)}))
@@ -431,6 +433,7 @@
   "A top-level run finished: status and how many tasks were executed vs reused
    from the cache."
   [{:keys [name status executed cached run-msecs] :as data}]
+  (events/record! ::run-summary data)
   (t/event! ::run-summary
             {:level (if (= status :failed) :error :info) :data data
              :msg (str "run " name " " (clojure.core/name status) " · "

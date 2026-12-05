@@ -17,7 +17,8 @@
       :stats      (atom {:executed n :cached m})
       :inflight   (atom #{task-id ...})        ; tasks submitted and not finished
       :failure    (atom nil|Throwable)         ; the run's first (root) failure
-      :cancelled? (atom false)}                ; set on failure: start nothing new
+      :cancelled? (atom false)                 ; set on failure: start nothing new
+      :events     <fleur.events sink>}         ; live state atom + events.jsonl
 
    It also provides the concurrency helpers the dataflow scheduler uses
    (`async`, `after`, `await-all`) with fail-fast semantics: the first real
@@ -31,6 +32,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [fleur.cache :as cache]
+            [fleur.events :as events]
             [fleur.executor :as ex]
             [fleur.executor.local :as local]
             [fleur.history :as hist]
@@ -332,6 +334,8 @@
 ;;; with-run
 ;;; ---------------------------------------------------------------------------
 
+(declare run-top-level)
+
 (defn with-run
   "Call `(f opts)` inside a run context. Nested calls (opts already carrying
    one) just call `f`. A top-level call:
@@ -357,83 +361,102 @@
   [opts f]
   (if (run-context opts)
     (f (dissoc opts ::inputs))
-    (let [;; Load the lazily-resolved process namespaces before anything runs
+    ;; The run's event sink (fleur.events): bound for everything the run does
+    ;; (virtual threads convey it), so every lifecycle event lands in the run's
+    ;; state atom and in .fleur/runs/<id>/events.jsonl.
+    (let [workdir (resolve-workdir opts)
+          session-id (str (or (:session-id opts) (UUID/randomUUID)))
+          snk (events/sink {:run-id session-id
+                            :file (hist/events-file workdir session-id)
+                            :state (:fleur.events/state opts)})]
+      (try
+        (binding [events/*sink* snk]
+          (run-top-level (assoc opts :workdir workdir :session-id session-id) f snk))
+        (finally (events/close! snk))))))
+
+(defn- run-top-level
+  "The body of a top-level `with-run` (see there), with the event sink `snk`
+   bound."
+  [opts f snk]
+  (let [;; Load the lazily-resolved process namespaces before anything runs
           ;; concurrently: `requiring-resolve` from several threads at once can
           ;; return a var that another thread is still loading (interned but
           ;; unbound) -> "Attempting to call unbound fn".
-          _ (require 'fleur.task 'fleur.workflow)
-          mode (cache-mode opts)
-          owned? (nil? (:executor opts))
-          workdir (resolve-workdir opts)
-          session-id (str (or (:session-id opts) (UUID/randomUUID)))
-          resume-from (resolve-resume workdir opts session-id)
-          _ (when (and resume-from (:cache-mode resume-from) (not= mode (:cache-mode resume-from)))
-              (log/cache-warning! {:message (str "resuming " (:name resume-from) " which used --cache="
-                                                 (name (:cache-mode resume-from)) ", now --cache="
-                                                 (name mode) ": no task will match")}))
-          rec (hist/start-run! workdir (cond-> {:run-id session-id :cache-mode mode}
-                                         (:document opts)     (assoc :document (str (:document opts)))
-                                         (:command-line opts) (assoc :command-line (vec (:command-line opts)))
-                                         resume-from (assoc :resumed-from (select-keys resume-from [:run-id :name]))))
-          _ (when (contains? opts ::inputs)
-              (try (hist/write-inputs! workdir session-id (::inputs opts)
-                                       (or (:job-basedir opts) (:basedir opts) (System/getProperty "user.dir")))
-                   (catch Exception _ nil)))
-          opts (dissoc opts ::inputs)
-          cfg (or (:config opts) {})
-          kind (executor-kind opts)
-          engine (container-engine opts)
-          executor (or (:executor opts)
-                       (make-executor kind cfg opts (:name rec)))
-          run {:executor executor
-               :executor-kind kind
-               :config cfg
-               :workdir workdir
-               :session-id session-id
-               :run-name (:name rec)
-               :cache-mode mode
-               :resume-from (when resume-from (select-keys resume-from [:run-id :name]))
-               :stats (atom {:executed 0 :cached 0})
-               :inflight (atom #{})
-               :failure (atom nil)
-               :cancelled? (atom false)}
-          t0 (System/nanoTime)
-          finish! (fn [status err]
-                    (let [tasks @(:stats run)]
-                      (try (hist/finish-run! workdir rec status
-                                             (cond-> {:tasks tasks}
-                                               err (assoc :error (str (.getMessage ^Throwable err)))))
-                           (catch Exception _ nil))
-                      (log/run-summary! {:name (:name rec) :run-id session-id :status status
-                                         :executed (:executed tasks) :cached (:cached tasks)
-                                         :run-msecs (quot (- (System/nanoTime) t0) 1000000)})))]
-      (log/run-start! {:name (:name rec) :run-id session-id :workdir workdir
-                       :resumed-from (:resume-from run) :cache-mode mode
-                       :executor (if (:executor opts) :custom kind)
-                       :container-engine engine
-                       :profiles (:profiles-applied cfg)})
-      (when (and (= kind :slurm) (str/starts-with? workdir "/tmp/"))
-        (log/config-warning! {:message (str "the work directory " workdir " is under /tmp: SLURM jobs "
-                                            "on other nodes may not see it (use a shared filesystem, --workdir)")}))
-      (try
-        (let [result (f (cond-> (assoc opts ::run run)
-                          (and engine (not (:container-engine opts))) (assoc :container-engine engine)
-                          (not (:container-opts opts))
-                          (assoc :container-opts
-                                 (cond-> (get-in cfg [:container :apptainer])
+        _ (require 'fleur.task 'fleur.workflow)
+        mode (cache-mode opts)
+        owned? (nil? (:executor opts))
+        workdir (:workdir opts)
+        session-id (:session-id opts)
+        resume-from (resolve-resume workdir opts session-id)
+        _ (when (and resume-from (:cache-mode resume-from) (not= mode (:cache-mode resume-from)))
+            (log/cache-warning! {:message (str "resuming " (:name resume-from) " which used --cache="
+                                               (name (:cache-mode resume-from)) ", now --cache="
+                                               (name mode) ": no task will match")}))
+        rec (hist/start-run! workdir (cond-> {:run-id session-id :cache-mode mode}
+                                       (:document opts)     (assoc :document (str (:document opts)))
+                                       (:command-line opts) (assoc :command-line (vec (:command-line opts)))
+                                       resume-from (assoc :resumed-from (select-keys resume-from [:run-id :name]))))
+        _ (when (contains? opts ::inputs)
+            (try (hist/write-inputs! workdir session-id (::inputs opts)
+                                     (or (:job-basedir opts) (:basedir opts) (System/getProperty "user.dir")))
+                 (catch Exception _ nil)))
+        opts (dissoc opts ::inputs)
+        cfg (or (:config opts) {})
+        kind (executor-kind opts)
+        engine (container-engine opts)
+        executor (or (:executor opts)
+                     (make-executor kind cfg opts (:name rec)))
+        run {:executor executor
+             :executor-kind kind
+             :config cfg
+             :workdir workdir
+             :session-id session-id
+             :run-name (:name rec)
+             :cache-mode mode
+             :resume-from (when resume-from (select-keys resume-from [:run-id :name]))
+             :stats (atom {:executed 0 :cached 0})
+             :inflight (atom #{})
+             :failure (atom nil)
+             :cancelled? (atom false)
+             :events snk}
+        t0 (System/nanoTime)
+        finish! (fn [status err]
+                  (let [tasks @(:stats run)]
+                    (try (hist/finish-run! workdir rec status
+                                           (cond-> {:tasks tasks}
+                                             err (assoc :error (str (.getMessage ^Throwable err)))))
+                         (catch Exception _ nil))
+                    (log/run-summary! (cond-> {:name (:name rec) :run-id session-id :status status
+                                               :executed (:executed tasks) :cached (:cached tasks)
+                                               :run-msecs (quot (- (System/nanoTime) t0) 1000000)}
+                                        err (assoc :error (str (.getMessage ^Throwable err)))))))]
+    (log/run-start! {:name (:name rec) :run-id session-id :workdir workdir
+                     :resumed-from (:resume-from run) :cache-mode mode
+                     :executor (if (:executor opts) :custom kind)
+                     :container-engine engine
+                     :profiles (:profiles-applied cfg)})
+    (when (and (= kind :slurm) (str/starts-with? workdir "/tmp/"))
+      (log/config-warning! {:message (str "the work directory " workdir " is under /tmp: SLURM jobs "
+                                          "on other nodes may not see it (use a shared filesystem, --workdir)")}))
+    (try
+      (let [result (f (cond-> (assoc opts ::run run)
+                        (and engine (not (:container-engine opts))) (assoc :container-engine engine)
+                        (not (:container-opts opts))
+                        (assoc :container-opts
+                               (cond-> (get-in cfg [:container :apptainer])
                                    ;; `singularity` = the apptainer engine with that binary
-                                   (and (= :singularity (some-> (or (:container-engine opts)
-                                                                    (get-in cfg [:container :engine]))
-                                                                name keyword))
-                                        (not (get-in cfg [:container :apptainer :binary])))
-                                   (assoc :binary "singularity")))))
-              result (if (and (:outdir opts) (map? result) (contains? result :boundOutputs))
-                       (update result :boundOutputs publish-outputs (:outdir opts) workdir)
-                       result)]
-          (finish! :succeeded nil)
-          result)
-        (catch Throwable e
-          (finish! :failed e)
-          (throw e))
-        (finally
-          (when owned? (ex/shutdown! executor)))))))
+                                 (and (= :singularity (some-> (or (:container-engine opts)
+                                                                  (get-in cfg [:container :engine]))
+                                                              name keyword))
+                                      (not (get-in cfg [:container :apptainer :binary])))
+                                 (assoc :binary "singularity")))))
+            result (if (and (:outdir opts) (map? result) (contains? result :boundOutputs))
+                     (update result :boundOutputs publish-outputs (:outdir opts) workdir)
+                     result)]
+        (finish! :succeeded nil)
+        result)
+      (catch Throwable e
+        (finish! :failed e)
+        (throw e))
+      (finally
+        (when owned? (ex/shutdown! executor))))))
