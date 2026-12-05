@@ -20,6 +20,7 @@
             [fleur.preprocess :as pre]
             [fleur.process :as process]
             [fleur.staging :as stg]
+            [fleur.types :as types]
             [fleur.validate :as validate]))
 
 ;;; ---------------------------------------------------------------------------
@@ -548,6 +549,15 @@
                               (update env (name iid) #(clt/param-secondary-files workflow spec %)))
                             env
                             inputs)))
+        ;; absent optional record fields -> null (cwltool's input validation)
+        env0 (let [defs (types/schema-defs workflow)]
+               (reduce-kv (fn [env iid spec]
+                            (let [k (name iid)]
+                              (if (and (:type spec) (some? (get env k)))
+                                (update env k #(types/fill-record-nulls (:type spec) % defs))
+                                env)))
+                          env0
+                          inputs))
         _ (validate/validate-inputs!
            (assoc workflow :inputs (into {} (map (fn [[iid spec]] [iid (assoc spec :value (get env0 (name iid)))])
                                                  inputs)))

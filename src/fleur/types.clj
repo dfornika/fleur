@@ -176,6 +176,46 @@
        ;; unknown / unresolved reference: accept anything
        true))))
 
+(defn fill-record-nulls
+  "`v` (a value of type `t`) with every record field that is absent but admits
+   null set to null, recursively through arrays, records and unions — as
+   cwltool's input validation does, so `$(inputs.rec.optional_field)` is null
+   rather than a missing key. New keys follow the record's existing key type
+   (keywords unless the record only has string keys). Other values are
+   returned as they are."
+  ([t v] (fill-record-nulls t v nil))
+  ([t v defs]
+   (if (nil? v)
+     v
+     (let [rt (resolve-type t defs)]
+       (case (kind rt defs)
+         "union"  (if-let [m (some #(when (and (#{"array" "record"} (kind % defs))
+                                               (matches? % v defs))
+                                      %)
+                                   rt)]
+                    (fill-record-nulls m v defs)
+                    v)
+         "array"  (if (sequential? v)
+                    (let [items (array-items rt defs)]
+                      (mapv #(fill-record-nulls items % defs) v))
+                    v)
+         "record" (if (and (map? v) (nil? (file-class v)))
+                    (let [kw? (or (empty? v) (some keyword? (keys v)))]
+                      (reduce (fn [m f]
+                                (let [n (:name f)
+                                      k (if (contains? m n) n (if kw? (keyword n) n))
+                                      fv (get m k)]
+                                  (cond
+                                    (some? fv) (assoc m k (fill-record-nulls (:type f) fv defs))
+                                    (and (not (contains? m k)) (optional? (resolve-type (:type f) defs))
+                                         (not (contains? f :default)))
+                                    (assoc m k nil)
+                                    :else m)))
+                              v
+                              (record-fields rt defs)))
+                    v)
+         v)))))
+
 (defn select-member
   "For a union type, the first member that `v` matches (or nil). For a
    non-union, `t` itself."

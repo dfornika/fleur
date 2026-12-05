@@ -186,6 +186,21 @@
         (some-> (:class tool) name)
         "process")))
 
+(defn normalize-inputs
+  "`tool` with each input's bound `:value` normalized as cwltool's input
+   validation does: absent optional record fields become null
+   (`fleur.types/fill-record-nulls`)."
+  [tool]
+  (let [defs (types/schema-defs tool)]
+    (update tool :inputs
+            (fn [inputs]
+              (into (empty inputs)
+                    (map (fn [[k input]]
+                           [k (if (and (:type input) (some? (:value input)))
+                                (update input :value #(types/fill-record-nulls (:type input) % defs))
+                                input)]))
+                    inputs)))))
+
 (defn validate-inputs!
   "Check every declared input's bound `:value` (defaults and job values
    applied) against its type and `format`; throw a validation error naming

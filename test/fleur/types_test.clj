@@ -38,3 +38,28 @@
   (is (= "x" (types/shortname "file:///a/b.cwl#rec/x")))
   (is (= "x" (types/shortname "x")))
   (is (= "HelloType" (types/fragment "file:///a/b.yml#HelloType"))))
+
+(deftest fill-record-nulls-test
+  (let [sample {:type "record" :name "Sample"
+                :fields [{:name "id" :type "string"}
+                         {:name "r1" :type "File"}
+                         {:name "r2" :type ["null" "File"]}]}
+        f {:class "File" :path "/a"}]
+    (testing "an absent optional field becomes null"
+      (is (= {:id "s" :r1 f :r2 nil} (types/fill-record-nulls sample {:id "s" :r1 f}))))
+    (testing "present fields are kept"
+      (is (= {:id "s" :r1 f :r2 f} (types/fill-record-nulls sample {:id "s" :r1 f :r2 f}))))
+    (testing "string-keyed records get string keys"
+      (is (= {"id" "s" "r2" nil} (types/fill-record-nulls sample {"id" "s"}))))
+    (testing "through arrays, optional arrays and nested records"
+      (is (= [{:id "a" :r1 f :r2 nil}]
+             (types/fill-record-nulls {:type "array" :items sample} [{:id "a" :r1 f}])))
+      (is (= [{:id "a" :r1 f :r2 nil}]
+             (types/fill-record-nulls ["null" {:type "array" :items sample}] [{:id "a" :r1 f}])))
+      (is (= {:s {:id "a" :r1 f :r2 nil}}
+             (types/fill-record-nulls {:type "record" :fields [{:name "s" :type sample}]}
+                                  {:s {:id "a" :r1 f}}))))
+    (testing "required fields and non-records are left alone"
+      (is (= {:r1 f :r2 nil} (types/fill-record-nulls sample {:r1 f})))
+      (is (= f (types/fill-record-nulls "File" f)))
+      (is (nil? (types/fill-record-nulls sample nil))))))
