@@ -6,6 +6,8 @@
 
      .fleur/
        runs/<run-id>/run.edn          the run record (below), rewritten at the end
+       runs/<run-id>/inputs.json      the input object the run started with
+                                      (absolute paths; a valid job file)
        runs/<run-id>/cache/<hh>/<cache-key>.edn
                                       the run's task-cache index (see `fleur.cache`)
        names/<name>                   claimed run names (empty files; makes
@@ -31,9 +33,11 @@
    keeps everything belonging to one run under `runs/<run-id>/`, so pruning old
    runs (a later `fleur clean`) is a matter of deleting directories."
   (:require [clojure.edn :as edn]
+            [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.pprint :as pp]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [clojure.walk :as walk])
   (:import [java.io File]
            [java.nio.file Files StandardCopyOption FileAlreadyExistsException]
            [java.nio.file.attribute FileAttribute]))
@@ -183,6 +187,38 @@
                    info)]
     (write-edn! (run-file workdir (:run-id rec)) rec)
     rec))
+
+(defn- absolute-paths
+  "`v` with the relative `path`/`location` of every File/Directory made
+   absolute against `base` (URLs are left alone)."
+  [v base]
+  (walk/postwalk
+   (fn [x]
+     (if (and (map? x) (#{"File" "Directory"} (some-> (or (:class x) (get x "class")) name)))
+       (reduce (fn [m k]
+                 (let [p (get m k)]
+                   (if (and (string? p) (not (re-find #"^[A-Za-z][A-Za-z0-9+.-]*:" p))
+                            (not (.isAbsolute (io/file p))))
+                     (assoc m k (.getPath (.getCanonicalFile (io/file base p))))
+                     m)))
+               x
+               [:path :location "path" "location"])
+       x))
+   v))
+
+(defn inputs-file
+  "`runs/<run-id>/inputs.json`: the input object a run was started with."
+  ^File [workdir run-id]
+  (io/file (run-dir workdir run-id) "inputs.json"))
+
+(defn write-inputs!
+  "Record the input object of run `run-id` as `inputs.json` (File paths made
+   absolute against `base`), so a run started from flags or a samplesheet can
+   be reproduced exactly: `cwl-runner doc.cwl .fleur/runs/<id>/inputs.json`."
+  [workdir run-id inputs base]
+  (write-atomic! (inputs-file workdir run-id)
+                 (with-out-str
+                   (json/pprint (absolute-paths inputs base) :escape-slash false))))
 
 (defn finish-run!
   "Rewrite the run record with its final `status` (`:succeeded`/`:failed`), end

@@ -189,9 +189,24 @@ The codebase is organized into these namespaces:
   step > workflow; requirements beat hints), and
   resolves each step's `run` (an inline process, or a CWL file reference —
   including the `file://` URIs cwljava produces — loaded via `fleur.preprocess`).
+- `fleur.inputs`: builds the input object without a job file (see
+  `docs/inputs.md`): flags named after the document's inputs, parsed by type
+  (`parse-args` → `flag-values`; booleans `--x`/`--no-x`, arrays take several
+  values/repeats/quoted globs, other types a YAML literal; `-`/`_`
+  interchangeable; Fleur options after the document are passed back via
+  `:fleur-args`); samplesheets for record/record-array inputs (`read-sheet`,
+  `sheet-records`: CSV/TSV/JSON/JSONL/YAML, columns ↔ fields, cells by type,
+  File paths relative to the sheet then the cwd, errors per line/column,
+  collected and thrown as one `{:fleur/error :input}`); parallel arrays from
+  one sheet (`sheet-columns`, `--sheet`/`--map`); file-pair discovery
+  (`discover-records`, `'fq/*_R{1,2}.fq.gz'`); `help-text`, `template-yaml`,
+  `sheet-header`; `build-job` puts it together (job file < sheet < flags).
 - `fleur.main`: `cwl-runner`-style command-line entry point (`-main`,
-  AOT-compiled into the uberjar). Parses args, loads a job file, runs the
-  document via `fleur.process/run-file`, and prints the bound outputs as JSON.
+  AOT-compiled into the uberjar). `split-args` takes Fleur options up to the
+  document (tools.cli `:in-order`), then an optional job file, then input
+  flags; it loads the document once (`fleur.process/load-document`), builds
+  the job (`fleur.inputs/build-job`), checks required inputs, runs it
+  (`run-loaded`) and prints the bound outputs as JSON.
 
 The workflow involves:
 1. Preprocessing CWL files with schema-salad-tool to resolve references and validate schema
@@ -247,7 +262,11 @@ existing file is treated as no-arg), `--cache {standard,deep}` (identify input
 files by path+size+mtime, or by content), `--max-cores N`/`--max-ram MIB` (local executor budget; default the
 machine), `--backend {cwljava,clojure,schema-salad-tool}`,
 `--log-file PATH`, `--progress`/`--no-progress`, `-v/--verbose`, `-q/--quiet`,
-`--help`, `-V/--version`. Run config (see `docs/config.md`, `docs/slurm.md`):
+`--help`, `-V/--version`. Inputs (`docs/inputs.md`): `--<input> value` flags
+after the document (`cwl-runner doc.cwl --help` lists them), samplesheets /
+file patterns for record-array inputs, `--sheet FILE --map COL=INPUT,...`,
+`--make-template`, `--make-samplesheet INPUT`. Every run records its input
+object as `<workdir>/.fleur/runs/<id>/inputs.json`. Run config (see `docs/config.md`, `docs/slurm.md`):
 `-c/--config FILE` (repeatable), `-p/--profile a,b`, `--executor
 {local,slurm}`, `--container-engine {docker,apptainer,singularity,none}`,
 `--max-retries N`, `--no-config`, `--show-config`. The run header shows the
@@ -326,7 +345,9 @@ Test files live in `test/`: `fleur.command-line-tool-test`,
 (hashing, work-dir layout, failure report, outdir publishing), `fleur.cache-test`
 (`--resume`: hits/misses, partial workflow resume, scatter reorder, deep
 hashing, output validation, failed tasks, concurrent runs, history), and
-`fleur.benchmark-test`; `fleur.workflow-test` also covers scheduler concurrency
+`fleur.benchmark-test`, `fleur.inputs-test` (flags, samplesheets, discovery,
+templates, and a samplesheet-driven run recording `inputs.json`);
+`fleur.workflow-test` also covers scheduler concurrency
 and fail-fast; `fleur.config-test` (parsing, validation messages, merging,
 profiles, step globs, retry policy, end-to-end retry with memory escalation),
 `fleur.apptainer-test` (naming, concurrent SIF pulls with a fake binary,
@@ -353,6 +374,17 @@ docker pull busybox:latest
 table, the most common failure messages, and a diff (newly passing /
 regressions) against the committed baseline `conformance/passing.txt`. See
 `docs/ROADMAP.md` for the plan, scoreboard and working rules.
+
+### Example workflows and test data
+`workflows/` holds runnable examples: `gene-detection/` (BLAST, scatter),
+`variant-calling/` (bwa/samtools/bcftools, one sample), `read-qc/` (host
+python only; scatter over sample records, `cwl.output.json`; also a benchmark
+case) and `multi-sample-variant-calling/` (index once, per-sample
+sub-workflow scattered over records, joint calling, truth scoring).
+`workflows/test-data/short-reads/` is a deterministic synthetic dataset
+(`generate_data.py`): a 10 kb reference, four samples (one single-end, one
+failing QC) with planted SNPs in `truth.tsv`, and samplesheets. The
+containerized examples need Docker or `--container-engine apptainer`.
 
 ### Benchmark corpus
 `benchmark/` holds a growing set of semi-realistic CWL tools/workflows used as a
@@ -545,7 +577,10 @@ This is the algorithm `build-command-line` implements (a port of cwltool's
   cwltool); `ToolTimeLimit.timelimit` must be non-negative; `run-file` rejects
   v1.2/v1.1 features in documents declaring an older `cwlVersion`
   (`check-versions!`, recursing into `run:` refs). Errors carry
-  `{:fleur/error :validation}`.
+  `{:fleur/error :validation}`. Before validation, `normalize-inputs` (and
+  the workflow's env seeding) sets absent optional record fields to null
+  (`fleur.types/fill-record-nulls`), as cwltool does, so `$(self.r2)` on a
+  single-end sample record is null rather than a missing-key error.
 - **Parameter references are strict** (cwltool): an unknown root, a missing
   field, a field of null/a non-object, or an out-of-range index is an error;
   under InlineJavascriptRequirement expressions go to JavaScript, where a

@@ -356,7 +356,7 @@
      `publish-outputs`)."
   [opts f]
   (if (run-context opts)
-    (f opts)
+    (f (dissoc opts ::inputs))
     (let [;; Load the lazily-resolved process namespaces before anything runs
           ;; concurrently: `requiring-resolve` from several threads at once can
           ;; return a var that another thread is still loading (interned but
@@ -375,6 +375,11 @@
                                          (:document opts)     (assoc :document (str (:document opts)))
                                          (:command-line opts) (assoc :command-line (vec (:command-line opts)))
                                          resume-from (assoc :resumed-from (select-keys resume-from [:run-id :name]))))
+          _ (when (contains? opts ::inputs)
+              (try (hist/write-inputs! workdir session-id (::inputs opts)
+                                       (or (:job-basedir opts) (:basedir opts) (System/getProperty "user.dir")))
+                   (catch Exception _ nil)))
+          opts (dissoc opts ::inputs)
           cfg (or (:config opts) {})
           kind (executor-kind opts)
           engine (container-engine opts)
