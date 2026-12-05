@@ -202,6 +202,7 @@ nested_prefixes_arrays
 nested_types
 nested_workflow
 nested_workflow_noexp
+networkaccess
 networkaccess_disabled
 no_inputs_commandlinetool
 no_inputs_workflow

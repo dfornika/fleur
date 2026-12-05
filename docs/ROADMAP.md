@@ -41,6 +41,7 @@ Keep it current: tick items off and update the scoreboard as work lands.
 | 2026-12-04 | 303/378 (80%) | 76/84    | 173/195           | 122/173  | WP-ENGINE + WP-CLT-1 |
 | 2026-12-04 | 350/378 (92%) | 76/84    | 176/195           | 166/173  | + WP-RESUME, WP-WF-1; full suite now ~6 min (was ~12) |
 | 2026-12-04 | 377/378 (99.7%) | 84/84 | 194/195          | 173/173  | + WP-CONF-TAIL; only `networkaccess` fails (sandbox proxy TLS) |
+| 2026-12-05 | 378/378 (100%) | 84/84 | 195/195          | 173/173  | run locally with Docker: `networkaccess` passes (it only failed behind the sandbox proxy) |
 
 ## Phase 0: Measure ✅
 - ✅ `scripts/conformance.sh` + committed baseline `conformance/passing.txt`.
@@ -187,9 +188,10 @@ command_line_tool 194/195):
   reported when the document loads `$schemas` ontologies (no subclass /
   equivalentClass reasoning yet). ExpressionTool outputs are not type-checked
   (cwltool doesn't either).
-- Left: `networkaccess` fails only in this sandbox (the container reaches
-  commonwl.org, but the HTTPS proxy's self-signed certificate breaks the
-  redirect); Fleur enables the network as required.
+- `networkaccess` failed only in the cloud sandbox (the HTTPS proxy's
+  self-signed certificate breaks the redirect); run locally with Docker it
+  passes (2026-12-05: 378/378). Under `--container-engine apptainer`, 5 tests
+  still fail from an `apptainer run` argument-quoting bug.
 
 ## Phase 3: HPC (main deployment target) ✅
 - ✅ **WP-APPTAINER**: Apptainer/Singularity runtime (`fleur.apptainer`):
