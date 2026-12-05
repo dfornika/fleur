@@ -215,6 +215,46 @@ command_line_tool 194/195):
 - Later: `fleur.yml` env-var expansion; site profiles; job arrays for big
   scatters; per-task `sacct` resource usage in a trace file (Phase 4).
 
+## Phase 4a: Inputs without a job file
+
+Nextflow users rarely write a params file: they pass flags, point at a directory
+or hand over a samplesheet. CWL runners mostly expect a hand-written job
+YAML/JSON. The spec only requires an *input object*; how a runner builds it is
+up to the runner. Fleur's typed inputs make a samplesheet pattern safer than in
+Nextflow (no separate schema plugin needed). Every layer below only builds the
+input object, so validation, caching and `--resume` are unchanged.
+
+1. **Flags derived from the document's inputs** (cwltool parity):
+   `fleur run wf.cwl --reference ref.fa --threads 8`. Values are parsed by
+   declared type (`File`/`Directory` paths relative to the cwd, `int`,
+   `float`, `boolean` as a bare flag or `--no-x`, enums checked). Arrays take
+   repeated flags or a quoted glob (`--reads 'data/*.fq.gz'`, sorted). A job
+   file can still be given; flags override its values. `fleur run wf.cwl
+   --help` lists inputs with type, `doc`, default and whether required.
+   Mind name clashes with Fleur's own options (e.g. put input flags after `--`
+   or the document, as cwltool does).
+2. **Samplesheets** (CSV/TSV) for array-of-record inputs: `--samples
+   sheet.csv` fills `samples: record[]`, matching columns to field names and
+   converting cells by field type (File paths relative to the sheet; empty
+   cell = null for optional fields). Errors name the row and column (missing
+   file, unknown/missing column, bad value) before anything runs. For
+   workflows written as parallel arrays (`ids: string[]`, `r1s: File[]` with a
+   dotproduct scatter): `--sheet sheet.csv --map id=ids,r1=r1s` fills several
+   inputs from columns. Consider YAML/JSON-lines sheets too.
+3. **Directory discovery** (like Nextflow's `fromFilePairs`): `--samples
+   'fastq/*_R{1,2}.fastq.gz'` groups matches by the non-varying part into one
+   record per sample; `{1,2}` alternatives map to the record's File fields in
+   order (`r1`, `r2`), and the group key fills a `string` id field.
+4. **Templates**: `fleur inputs wf.cwl` prints a job-file skeleton (YAML with
+   types and docs as comments, like `cwltool --make-template`), and with
+   `--sheet INPUT` a CSV header for that record input.
+5. **Record what was resolved**: write the final input object into the run's
+   history (`runs/<id>/inputs.json`), so a flag/sheet-driven run can be
+   reproduced exactly and shown by `fleur log`.
+
+Docs: a "Running without a job file" page with an nf-core-style samplesheet
+example (the variant-calling workflow over several samples).
+
 ## Phase 4: UX
 - `fleur run` CLI (keep `cwl-runner` compatibility for conformance).
 - Trace file (`trace.tsv`: task, hash, status, exit, duration, cpu/mem where
