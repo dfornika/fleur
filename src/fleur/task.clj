@@ -110,6 +110,40 @@
      (sequential? v) (mapv #(file-identity % mode) v)
      :else           v)))
 
+(def max-manifest-files
+  "At most this many files are listed per task in a provenance manifest."
+  1000)
+
+(defn file-manifest
+  "The files in a value map `values` ({param value}) as a flat provenance
+   manifest: one `{:param :class :path :size :mtime :checksum}` per
+   File/Directory (secondaryFiles included, listings not), with what is known
+   or cheap — size/mtime from disk, `checksum` when the object carries one,
+   or a `sha256$...` content hash in `:deep` cache mode. At most
+   `max-manifest-files` entries."
+  ([values] (file-manifest values :standard))
+  ([values mode]
+   (letfn [(entry [param v]
+             (let [p (some-> (or (:path v) (:location v)) strip-file-uri)
+                   f (when (and p (not (str/starts-with? p "_:"))) (io/file p))]
+               (cond-> {:param (name param) :class (:class v)}
+                 p                     (assoc :path p)
+                 (and f (.isFile f))   (assoc :size (.length f) :mtime (.lastModified f))
+                 (:checksum v)         (assoc :checksum (:checksum v))
+                 (and f (.isFile f) (= mode :deep) (not (:checksum v)))
+                 (assoc :checksum (str "sha256$" (cache/content-hash f))))))
+           (walk [param v]
+             (cond
+               (stg/file-object? v) (cons (entry param v)
+                                          (mapcat #(walk param %) (:secondaryFiles v)))
+               (map? v)             (mapcat (fn [[_ x]] (walk param x)) v)
+               (sequential? v)      (mapcat #(walk param %) v)
+               :else                nil))]
+     (->> values
+          (mapcat (fn [[k v]] (walk k v)))
+          (take max-manifest-files)
+          vec))))
+
 (defn sha256-hex [^String s]
   (let [d (.digest (MessageDigest/getInstance "SHA-256") (.getBytes s "UTF-8"))]
     (apply str (map #(format "%02x" (bit-and % 0xff)) d))))
@@ -540,6 +574,7 @@
     (engine/count-task! run :cached)
     (log/task-cached! {:step label :path (:path task) :cache-key (:cache-key task)
                        :workdir dir :resumed-from (get-in run [:resume-from :name])})
+    (log/task-outputs! {:step label :workdir dir :outputs (file-manifest (:outputs rec))})
     (assoc tool
            :commandLine cmd
            :task (assoc task :dir dir :cached? true)
@@ -598,7 +633,8 @@
       (let [_ (log/command! {:step label :argv cmd})
             _ (log/task-start! {:step label :path (:path task) :hash (:hash task)
                                 :cache-key (:cache-key task) :attempt (:attempt task)
-                                :workdir (:dir task) :resources (:resources task)})
+                                :workdir (:dir task) :resources (:resources task)
+                                :inputs (file-manifest (input-values tool) (:cache-mode run :standard))})
             result (execute! run task)
             _ (log/task-done! (cond-> {:step label :path (:path task) :exit (:exit result)
                                        :success? (boolean (success? task result))
@@ -620,6 +656,8 @@
                                                      :run-msecs (:run-msecs result)})
                             (clt/bind-outputs context))]
               (validate/validate-outputs! bound (:boundOutputs bound))
+              (log/task-outputs! {:step label :workdir (:dir task)
+                                  :outputs (file-manifest (:boundOutputs bound))})
               (engine/count-task! run :executed)
               (record! run task (:boundOutputs bound) (:exit result))
               {:bound bound})))))))

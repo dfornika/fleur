@@ -58,6 +58,21 @@
       (is (= :failed (get-in st [:tasks "/w/a" :status])))
       (is (= :cancelled (get-in st [:tasks "/w/b" :status])))
       (is (= #{:cancelled} (set (map :status (vals (:steps st))))))))
+  (testing "provenance: a task's input and output files"
+    (let [st (ev/reduce-events
+              (evs ["task-start" {:step "a" :path ["a"] :workdir "/w/a"
+                                  :inputs [{:param "x" :class "File" :path "/in/x" :size 3}]}]
+                   ["task-done" {:workdir "/w/a" :exit 0 :success? true}]
+                   ["task-outputs" {:step "a" :workdir "/w/a"
+                                    :outputs [{:param "y" :class "File" :path "/w/a/out/y" :checksum "sha1$00"}]}]))]
+      (is (= ["/in/x"] (map :path (get-in st [:tasks "/w/a" :inputs]))))
+      (is (= ["sha1$00"] (map :checksum (get-in st [:tasks "/w/a" :outputs]))))))
+  (testing "a cancelled run marks what was still running as cancelled"
+    (let [st (ev/reduce-events
+              (evs ["task-start" {:step "a" :path ["a"] :workdir "/w/a"}]
+                   ["run-summary" {:status :cancelled :error "run cancelled"}]))]
+      (is (= :cancelled (get-in st [:run :status])))
+      (is (= :cancelled (get-in st [:tasks "/w/a" :status])))))
   (testing "warnings are capped"
     (let [st (ev/reduce-events (for [i (range (+ 10 ev/max-warnings))]
                                  {:seq i :t i :event "executor-warning" :data {:message (str i)}}))]

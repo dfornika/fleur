@@ -85,6 +85,17 @@
         (doseq [id @(:inflight run)]
           (ex/cancel! (:executor run) id))))))
 
+(defn cancel-run!
+  "Cancel a running run (its context, see `run-context`): record a
+   user-cancellation as its failure, start nothing new and cancel every
+   in-flight task. The run then ends with status `:cancelled`."
+  ([run] (cancel-run! run "run cancelled"))
+  ([run message]
+   (fail! run (ex-info message {:fleur/error :cancelled}))))
+
+(defn- cancelled-by-user? [run e]
+  (= :cancelled (:fleur/error (ex-data (or (some-> run :failure deref) (unwrap e))))))
+
 (defn check-cancelled!
   "Throw a CancellationException if the run has been cancelled (fail-fast)."
   [run]
@@ -357,7 +368,11 @@
      (see `fleur.task/run`, `fleur.cache`); `:cache` `:deep` hashes input file
      contents instead of path + size + mtime;
    - when `:outdir` is set, publishes the result's `:boundOutputs` into it (see
-     `publish-outputs`)."
+     `publish-outputs`);
+   - records every lifecycle event in the run's `fleur.events` sink (state
+     atom `:fleur.events/state` if given, and `events.jsonl`);
+   - calls `(::on-start run)` with the run context once it exists (the
+     `fleur.api` handle uses it to cancel the run with `cancel-run!`)."
   [opts f]
   (if (run-context opts)
     (f (dissoc opts ::inputs))
@@ -419,6 +434,7 @@
              :failure (atom nil)
              :cancelled? (atom false)
              :events snk}
+        _ (when-let [on-start (::on-start opts)] (on-start run))
         t0 (System/nanoTime)
         finish! (fn [status err]
                   (let [tasks @(:stats run)]
@@ -456,7 +472,7 @@
         (finish! :succeeded nil)
         result)
       (catch Throwable e
-        (finish! :failed e)
+        (finish! (if (cancelled-by-user? run e) :cancelled :failed) e)
         (throw e))
       (finally
         (when owned? (ex/shutdown! executor))))))

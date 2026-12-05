@@ -21,7 +21,7 @@
      {:version 1
       :seq     n                       ; last event applied
       :updated <ms>
-      :run     {:run-id :name :status (:running|:succeeded|:failed)
+      :run     {:run-id :name :status (:running|:succeeded|:failed|:cancelled)
                 :start :end :msecs :workdir :executor :container-engine
                 :cache-mode :resumed-from :profiles :error}
       :counts  {:steps-total :steps-done :tasks-executed :tasks-cached
@@ -35,7 +35,9 @@
                              :cache-key :resources :start :end :msecs :exit
                              :status (:submitted|:queued|:running|:succeeded|
                                       :failed|:retried|:cached|:cancelled)
-                             :job-id :queue (:pending|:running) :reason}}
+                             :job-id :queue (:pending|:running) :reason
+                             :inputs  [{:param :class :path :size :mtime :checksum}]
+                             :outputs [{:param :class :path :size :checksum}]}}
       :task-order [\"<workdir>\" ...]
       :images  {\"<image>\" {:status (:pulling|:ready) :path}}
       :warnings [{:t :kind :message} ...]}  ; the last `max-warnings`
@@ -131,7 +133,7 @@
         (cond-> (update state :run merge
                         (cond-> {:status status :end t :msecs (:run-msecs d)}
                           (:error d) (assoc :error (:error d))))
-          (= :failed status) end-open))
+          (#{:failed :cancelled} status) end-open))
 
       "workflow-start"
       (let [k (path-key (:path d))]
@@ -181,7 +183,11 @@
                    (cond-> {:workdir (:workdir d) :path (path-vec (:path d)) :label (:step d)
                             :attempt (or (:attempt d) 0) :hash (:hash d) :cache-key (:cache-key d)
                             :status :submitted :start t}
-                     (:resources d) (assoc :resources (:resources d))))
+                     (:resources d) (assoc :resources (:resources d))
+                     (:inputs d) (assoc :inputs (vec (:inputs d)))))
+
+      "task-outputs"
+      (upsert-task state (:workdir d) {:outputs (vec (:outputs d))})
 
       "task-submitted"
       (upsert-task state (:workdir d) {:job-id (:job-id d) :status :queued})
