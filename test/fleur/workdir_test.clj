@@ -72,3 +72,15 @@
     (is (.isDirectory (io/file dir "out")))
     (is (.isDirectory (io/file dir "tmp")))
     (is (not (.exists (io/file dir "out" "stale.txt"))))))
+
+(deftest usage-test
+  (testing "read-usage parses GNU time output, including a non-zero exit line"
+    (let [dir (str (java.nio.file.Files/createTempDirectory "usage" (make-array java.nio.file.attribute.FileAttribute 0)))]
+      (is (nil? (wd/read-usage dir)))
+      (spit (str dir "/.command.usage") "Command exited with non-zero status 3\n1.50 1.20 0.10 20480\n")
+      (is (= {:wall-secs 1.5 :user-secs 1.2 :sys-secs 0.1 :max-rss-kib 20480} (wd/read-usage dir)))))
+  (testing "the wrapper measures local and apptainer tasks, not docker ones"
+    (let [task {:dir "/w/x" :label "t" :hash "h"}]
+      (is (str/includes? (wd/render-command-run task nil) "/usr/bin/time"))
+      (is (str/includes? (wd/render-command-run (assoc task :container {:engine :apptainer}) ["apptainer" "run"]) "/usr/bin/time"))
+      (is (not (str/includes? (wd/render-command-run (assoc task :container {:engine :docker}) ["docker" "run"]) "/usr/bin/time"))))))

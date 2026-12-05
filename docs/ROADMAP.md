@@ -317,9 +317,13 @@ report/`fleur log` work so those build on the same navigation model.
   live handles. Timeline: `events`, `states`, `state-at` (by event number or
   time) to scrub through a run.
 - Docs: `docs/repl.md` ("Exploring a run from the REPL").
-- Still to do: the final output object in the event log (a past run's
-  `result` is nil), per-task resource usage (local `/usr/bin/time`, SLURM
-  `sacct`) — wanted for the cockpit's live view.
+- Follow-ups ✅: the output object is recorded (`run-outputs` event), so a
+  past run's `result` works; per-task resource usage (wall/user/sys seconds,
+  max RSS) from GNU time in `.command.run` (`.command.usage`, on `task-done`
+  as `:usage`) for local and apptainer tasks, also under SLURM.
+- Still to do: usage for Docker tasks (`docker stats`/cgroup), SLURM
+  `sacct` figures as a cross-check, and live (in-flight) usage sampling for
+  the cockpit.
 
 ### 6b. REPL-driven pipeline development
 - From a REPL: inspect a failed task as data, edit the tool/workflow, and

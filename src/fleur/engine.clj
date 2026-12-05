@@ -469,6 +469,8 @@
             result (if (and (:outdir opts) (map? result) (contains? result :boundOutputs))
                      (update result :boundOutputs publish-outputs (:outdir opts) workdir)
                      result)]
+        (when (map? result)
+          (log/run-outputs! {:outputs (if (contains? result :boundOutputs) (:boundOutputs result) result)}))
         (finish! :succeeded nil)
         result)
       (catch Throwable e

@@ -62,6 +62,9 @@
         (is (= ["qc_report.tsv"] (map #(last (str/split (:path %) #"/")) (:outputs report))))
         (is (= ["stats" 0] (:path producer)))
         (is (some #(= (:path in0) (:path %)) (:outputs producer)))))
+    (testing "resource usage measured by GNU time"
+      (when (.canExecute (java.io.File. "/usr/bin/time"))
+        (is (every? #(pos? (get-in % [:usage :max-rss-kib] 0)) (vals (:tasks (api/state h)))))))
     (testing "the run's own files"
       (is (= #{:run.edn :inputs.json :events.jsonl} (set (keys (:files @h)))))
       (is (= 4 (count (:samples (api/inputs h))))))
@@ -80,6 +83,7 @@
         (is (= :succeeded (:status r)))
         (is (= (api/state h) (api/state old)))
         (is (= :succeeded (api/status old)))
+        (is (= (set (keys out)) (set (keys (api/result old)))) "a past run's result comes from the event log")
         (is (= (get-in @h [:counts]) (:counts (d/nav (api/runs wd) 0 r))))))
     (testing "a resumed run through the API: every task cached"
       (let [h2 (api/run! read-qc sheet-args {:workdir wd :no-config true :resume true})]

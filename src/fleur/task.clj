@@ -636,11 +636,13 @@
                                 :workdir (:dir task) :resources (:resources task)
                                 :inputs (file-manifest (input-values tool) (:cache-mode run :standard))})
             result (execute! run task)
+            usage (wd/read-usage (:dir task))
             _ (log/task-done! (cond-> {:step label :path (:path task) :exit (:exit result)
                                        :success? (boolean (success? task result))
                                        :workdir (:dir task) :run-msecs (:run-msecs result)}
                                 (:job-id result) (assoc :job-id (:job-id result))
-                                (:reason result) (assoc :reason (:reason result))))
+                                (:reason result) (assoc :reason (:reason result))
+                                usage (assoc :usage usage)))
             err (wd/read-head (wd/path (:dir task) :stderr))]
         (if-not (success? task result)
           {:failed result :task task}

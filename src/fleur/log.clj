@@ -438,6 +438,13 @@
             {:level :warn :data data
              :msg (str "! " message)}))
 
+(defn run-outputs!
+  "A top-level run succeeded with this output object (after publishing):
+   recorded in the event log so a past run's result can be recovered."
+  [data]
+  (events/record! ::run-outputs data)
+  (t/event! ::run-outputs {:level :debug :data data :msg "run outputs"}))
+
 (defn run-summary!
   "A top-level run finished: status and how many tasks were executed vs reused
    from the cache."
