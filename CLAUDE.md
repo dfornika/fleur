@@ -147,8 +147,11 @@ The codebase is organized into these namespaces:
   temp file, then an atomic rename. Pulls retry with backoff and fall back to
   `docker save` from a local daemon. Pulls run JVM-side (on the submit host,
   before SLURM submission). `exec-argv` renders the same plan as Docker:
-  `apptainer exec --containall --cleanenv --home <out>:<outdir> --pwd
-  <outdir> --bind ...` (`--mount` for paths with `:`/`,`). Env goes through
+  `apptainer run|exec --no-eval --containall --cleanenv --home <out>:<outdir> --pwd
+  <outdir> --bind ...` (`--mount` for paths with `:`/`,`; `run` for
+  Docker-derived images so ENTRYPOINT/CMD apply; `--no-eval` so the
+  runscript does not re-`eval` the argv, which loses quotes, nor expand `$`
+  in env values; `noEval: false` falls back to `SINGULARITY_NO_EVAL=1`). Env goes through
   `APPTAINERENV_*`/`SINGULARITYENV_*` (not `--env`, which splits on commas).
   `--net --network none` without NetworkAccess (works unprivileged), `--nv`
   for GPU tasks; `singularity` works as a fallback binary.

@@ -83,7 +83,7 @@
 (deftest exec-argv-test
   (testing "the default invocation: contained, clean env, HOME via --home, binds, no network"
     (is (= ["env" "APPTAINERENV_TMPDIR=/tmp" "APPTAINERENV_X=a,b c"
-            "apptainer" "run" "--containall" "--cleanenv"
+            "apptainer" "run" "--no-eval" "--containall" "--cleanenv"
             "--home" "/w/ab/cd/out:/var/spool/cwl"
             "--pwd" "/var/spool/cwl"
             "--bind" "/data/in.txt:/var/lib/cwl/inputs/0/in.txt:ro"
@@ -106,6 +106,10 @@
     (is (not (some #{"--net"} (container/wrap-argv (assoc spec :engine-opts {:network :host}) ["true"]))))
     (is (some #{"--nv"} (container/wrap-argv (assoc spec :engine-opts {:nv :always}) ["true"])))
     (is (not (some #{"--nv"} (container/wrap-argv (assoc spec :gpus 2 :engine-opts {:nv :never}) ["true"])))))
+  (testing "noEval: false drops --no-eval but keeps the runscript in OCI (no eval) mode"
+    (let [argv (container/wrap-argv (assoc spec :engine-opts {:noEval false}) ["true"])]
+      (is (not (some #{"--no-eval"} argv)))
+      (is (some #{"APPTAINERENV_SINGULARITY_NO_EVAL=1"} argv))))
   (testing "run (docker ENTRYPOINT/CMD semantics) for docker images, exec for native ones"
     (is (= "run" (app/action "debian:stable-slim")))
     (is (= "run" (app/action "docker://debian:stable-slim")))
@@ -140,19 +144,36 @@
              :env {:type "File" :outputBinding {:glob "env.txt"}}
              :links {:type "File" :outputBinding {:glob "links.txt"}}}})
 
+(def ^:private quote-tool
+  {:class "CommandLineTool"
+   :requirements [{:class "DockerRequirement" :dockerPull "busybox:latest"}
+                  {:class "EnvVarRequirement" :envDef [{:envName "PRICE" :envValue "costs $5 \"x\""}]}]
+   :baseCommand ["sh" "-c" "printf '%s\\n' \"$1\" > arg.txt; printf '%s\\n' \"$PRICE\" > env.txt"
+                 "sh" "{\"foo\": \"a b\"} 'q'"]
+   :inputs {}
+   :outputs {:arg {:type "File" :outputBinding {:glob "arg.txt"}}
+             :env {:type "File" :outputBinding {:glob "env.txt"}}}})
+
 (deftest real-apptainer-test
   (let [workdir (wd/create-temp-workdir)
         cache (str workdir "/sif")]
     (if-not (apptainer-works? cache)
       (println "SKIP fleur.apptainer-test/real-apptainer-test: no working apptainer + busybox image")
-      (testing "a DockerRequirement tool runs under apptainer with CWL container semantics"
-        (let [in (doto (io/file workdir "in.txt") (spit "data\n"))
-              r (clt/run env-tool {:f {:class "File" :path (.getPath in)}}
-                         {:workdir workdir :container-engine :apptainer
-                          :container-opts {:cacheDir cache}})
-              out #(str/trim (slurp (get-in r [:boundOutputs % :path])))]
-          (is (= "data" (out :copy)))
-          (is (= "hi, there|/var/spool/cwl|/var/spool/cwl|/tmp" (out :env)))
-          (is (= "1" (out :links)) "only loopback: no network without NetworkAccess")
-          (is (= :apptainer (get-in r [:task :container :engine])))
-          (is (= (str cache "/busybox-latest.sif") (get-in r [:task :container :sif]))))))))
+      (do
+        (testing "a DockerRequirement tool runs under apptainer with CWL container semantics"
+          (let [in (doto (io/file workdir "in.txt") (spit "data\n"))
+                r (clt/run env-tool {:f {:class "File" :path (.getPath in)}}
+                           {:workdir workdir :container-engine :apptainer
+                            :container-opts {:cacheDir cache}})
+                out #(str/trim (slurp (get-in r [:boundOutputs % :path])))]
+            (is (= "data" (out :copy)))
+            (is (= "hi, there|/var/spool/cwl|/var/spool/cwl|/tmp" (out :env)))
+            (is (= "1" (out :links)) "only loopback: no network without NetworkAccess")
+            (is (= :apptainer (get-in r [:task :container :engine])))
+            (is (= (str cache "/busybox-latest.sif") (get-in r [:task :container :sif])))))
+        (testing "arguments and env values reach the tool verbatim (no runscript eval)"
+          (let [r (clt/run quote-tool {} {:workdir workdir :container-engine :apptainer
+                                          :container-opts {:cacheDir cache}})
+                out #(str/trim (slurp (get-in r [:boundOutputs % :path])))]
+            (is (= "{\"foo\": \"a b\"} 'q'" (out :arg)))
+            (is (= "costs $5 \"x\"" (out :env)))))))))

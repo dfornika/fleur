@@ -24,12 +24,19 @@
    DockerRequirement's output directory, tmpdir at `/tmp`):
 
      env APPTAINERENV_VAR=value ... \\
-       apptainer run|exec --containall --cleanenv --home <host-out>:<outdir> \\
+       apptainer run|exec --no-eval --containall --cleanenv --home <host-out>:<outdir> \\
          --pwd <outdir> --bind host:container[:ro] ... \\
          [--net --network none] [--nv] <runOptions> <sif> <argv>
 
    - `apptainer run` for Docker-derived images (ENTRYPOINT/CMD honoured as
      `docker run` does), `apptainer exec` for native Apptainer images.
+   - `--no-eval` (`noEval`, default true): the argv and environment reach the
+     tool exactly as given. Without it, the runscript Apptainer generates for
+     a Docker image joins the arguments into one string and `eval`s it, so
+     quotes inside an argument (a `sh -c` script writing JSON, say) are lost,
+     and `$...` in environment values is expanded. With `noEval: false` (an
+     old Singularity without the flag) the runscript is still put into its
+     OCI mode via `SINGULARITY_NO_EVAL=1` in the container environment.
    - `--containall` (= --contain --cleanenv --ipc --pid): no host $HOME, /tmp
      or environment leaks into the tool; `--cleanenv` is kept explicit so it
      survives `containall: false`.
@@ -270,16 +277,18 @@
       "exec")))
 
 (defn exec-argv
-  "The full `apptainer exec` invocation for `spec` (a container plan, see
+  "The full `apptainer run`/`exec` invocation for `spec` (a container plan, see
    `fleur.container`, with `:sif`, `:binary` and `:engine-opts` from
    `prepare!`) running `argv`. Pure."
   [spec argv]
   (let [{:keys [binary sif mounts workdir outdir env network? gpus image]} spec
-        {:keys [containall cleanenv runOptions binds network nv]
-         :or {containall true cleanenv true network :isolate nv :auto}} (:engine-opts spec)
+        {:keys [containall cleanenv runOptions binds network nv noEval]
+         :or {containall true cleanenv true network :isolate nv :auto noEval true}} (:engine-opts spec)
         home (get env "HOME")
         home-mount (some #(when (= (:container %) home) %) mounts)
-        env (dissoc env "HOME")
+        env (cond-> (dissoc env "HOME")
+              ;; runscript OCI mode (no eval of args) where --no-eval isn't used
+              (and (not noEval) (= "run" (action image))) (assoc "SINGULARITY_NO_EVAL" "1"))
         prefix (env-prefix binary)
         gpu? (case (keyword (name nv))
                :always true
@@ -289,6 +298,7 @@
           (when (seq env)
             (cons "env" (map (fn [[k v]] (str prefix k "=" v)) (sort-by key env))))
           [binary (action image)]
+          (when noEval ["--no-eval"])
           (when containall ["--containall"])
           (when cleanenv ["--cleanenv"])
           (if home-mount

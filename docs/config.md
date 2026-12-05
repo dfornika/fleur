@@ -78,10 +78,12 @@ container:
     cacheDir: /shared/sif  # SIF image cache (default <workdir>/sif); must be on a
                            # filesystem the compute nodes can read
     binary: apptainer      # default: apptainer, else singularity, on the PATH
-    runOptions: "--writable-tmpfs"  # extra `apptainer exec` options
+    runOptions: "--writable-tmpfs"  # extra `apptainer run`/`exec` options
     binds: ["/ref:/ref:ro"]         # extra bind mounts
     containall: true       # --containall (default true)
     cleanenv: true         # --cleanenv (default true)
+    noEval: true           # --no-eval (default true): args/env reach the tool verbatim;
+                           # false for an old Singularity without the flag
     network: isolate       # isolate (default): --net --network none unless the
                            # tool has NetworkAccess; host: never isolate
     nv: auto               # auto (default): --nv when the task asks for GPUs; always | never
