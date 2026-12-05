@@ -215,7 +215,17 @@ command_line_tool 194/195):
 - Later: `fleur.yml` env-var expansion; site profiles; job arrays for big
   scatters; per-task `sacct` resource usage in a trace file (Phase 4).
 
-## Phase 4a: Inputs without a job file
+## Phase 4a: Inputs without a job file ✅
+
+Done (`fleur.inputs`, docs: `docs/inputs.md`): input flags with `--help`,
+samplesheets (CSV/TSV/JSON/JSON-lines/YAML; line/column errors; extra
+columns warned), `--sheet`/`--map` for parallel arrays, file-pair discovery,
+`--make-template`/`--make-samplesheet`, and `runs/<id>/inputs.json`. Also:
+absent optional record fields are now null (cwltool's input normalization).
+Examples: `workflows/read-qc/`, `workflows/multi-sample-variant-calling/`, and
+the synthetic dataset `workflows/test-data/short-reads/` (known SNPs).
+Still open: a `fleur inputs` subcommand once there is a `fleur` CLI (Phase 4),
+`fleur log` showing the recorded inputs.
 
 Nextflow users rarely write a params file: they pass flags, point at a directory
 or hand over a samplesheet. CWL runners mostly expect a hand-written job

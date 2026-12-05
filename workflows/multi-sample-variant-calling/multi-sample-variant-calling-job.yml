@@ -1,0 +1,16 @@
+# Example inputs for multi-sample-variant-calling.cwl, using the synthetic
+# dataset in ../test-data/short-reads (paths resolve relative to this file).
+reference: {class: File, path: ../test-data/short-reads/reference.fasta}
+truth: {class: File, path: ../test-data/short-reads/truth.tsv}
+samples:
+  - id: sampleA
+    r1: {class: File, path: ../test-data/short-reads/fastq/sampleA_R1.fastq.gz}
+    r2: {class: File, path: ../test-data/short-reads/fastq/sampleA_R2.fastq.gz}
+  - id: sampleB
+    r1: {class: File, path: ../test-data/short-reads/fastq/sampleB_R1.fastq.gz}
+    r2: {class: File, path: ../test-data/short-reads/fastq/sampleB_R2.fastq.gz}
+  - id: sampleC
+    r1: {class: File, path: ../test-data/short-reads/fastq/sampleC_R1.fastq.gz}
+    r2: {class: File, path: ../test-data/short-reads/fastq/sampleC_R2.fastq.gz}
+  - id: sampleD
+    r1: {class: File, path: ../test-data/short-reads/fastq/sampleD_R1.fastq.gz}

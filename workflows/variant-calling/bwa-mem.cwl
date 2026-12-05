@@ -36,6 +36,11 @@ inputs:
     label: "Reads, mate 2 (FASTQ); omit for single-end"
     inputBinding:
       position: 3
+  read_group:
+    type: string?
+    label: "Read group header line, e.g. '@RG\\tID:s1\\tSM:s1' (sets the sample name in the BAM/VCF)"
+    inputBinding:
+      prefix: "-R"
 
 # Capture the SAM stream produced on stdout.
 stdout: $(inputs.reads1.nameroot).sam

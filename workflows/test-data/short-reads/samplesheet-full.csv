@@ -1,0 +1,5 @@
+id,r1,r2,group,paired
+sampleA,fastq/sampleA_R1.fastq.gz,fastq/sampleA_R2.fastq.gz,control,true
+sampleB,fastq/sampleB_R1.fastq.gz,fastq/sampleB_R2.fastq.gz,control,true
+sampleC,fastq/sampleC_R1.fastq.gz,fastq/sampleC_R2.fastq.gz,treated,true
+sampleD,fastq/sampleD_R1.fastq.gz,,treated,false

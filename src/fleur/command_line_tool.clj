@@ -1017,6 +1017,7 @@
       (assoc-inputs-with-values t provided)
       (stg/load-contents-inputs t)
       (validate/validate-requirements! t)
+      (validate/normalize-inputs t)
       (validate/validate-inputs! t {:context (evaluation-context t nil)
                                     :js? (inline-javascript? t)}))))
 

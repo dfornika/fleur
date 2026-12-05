@@ -1,0 +1,17 @@
+# Example inputs for read-qc.cwl, using the synthetic dataset in
+# ../test-data/short-reads (paths resolve relative to this file).
+# With Phase 4a input flags you can skip this file entirely:
+#   cwl-runner read-qc.cwl --samples ../test-data/short-reads/samplesheet.csv
+samples:
+  - id: sampleA
+    r1: {class: File, path: ../test-data/short-reads/fastq/sampleA_R1.fastq.gz}
+    r2: {class: File, path: ../test-data/short-reads/fastq/sampleA_R2.fastq.gz}
+  - id: sampleB
+    r1: {class: File, path: ../test-data/short-reads/fastq/sampleB_R1.fastq.gz}
+    r2: {class: File, path: ../test-data/short-reads/fastq/sampleB_R2.fastq.gz}
+  - id: sampleC
+    r1: {class: File, path: ../test-data/short-reads/fastq/sampleC_R1.fastq.gz}
+    r2: {class: File, path: ../test-data/short-reads/fastq/sampleC_R2.fastq.gz}
+  - id: sampleD
+    r1: {class: File, path: ../test-data/short-reads/fastq/sampleD_R1.fastq.gz}
+title: "Synthetic short reads"

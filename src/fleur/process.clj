@@ -49,7 +49,7 @@
    ;; `:outdir`, publishes the final outputs there; nested calls (workflow
    ;; steps) reuse the enclosing run. See `fleur.engine/with-run`.
    (engine/with-run
-     opts
+     (assoc opts :fleur.engine/inputs provided-inputs)
      (fn [opts]
        (let [[tool provided-inputs] (apply-job-requirements tool provided-inputs)]
          (case (some-> (:class tool) name)
@@ -61,6 +61,23 @@
            (throw (ex-info (str "Unsupported process class: " (pr-str (:class tool)))
                            {:class (:class tool)}))))))))
 
+(defn load-document
+  "Check a CWL file's version features (`fleur.validate/check-versions!`) and
+   preprocess it (`fleur.preprocess/preprocess-file`, cwljava by default;
+   `opts`: `:backend`, `:basedir`). Returns the process, ready for `run-loaded`."
+  ([f] (load-document f {}))
+  ([f opts]
+   (validate/check-versions! (first (str/split (str f) #"#" 2)))
+   (pre/preprocess-file f (select-keys opts [:backend :basedir]))))
+
+(defn run-loaded
+  "Run a process from `load-document` against `provided-inputs`."
+  [doc provided-inputs opts]
+  (run doc
+       ;; job File formats may use the document's $namespaces prefixes
+       (stg/expand-formats provided-inputs (:fleur/namespaces doc))
+       opts))
+
 (defn run-file
   "Preprocess a CWL file (via `fleur.preprocess/preprocess-file`, cwljava by
    default) and run the resulting process against `provided-inputs`. `opts` flow
@@ -68,9 +85,4 @@
    end-to-end entry point for running a CWL document from disk."
   ([f provided-inputs] (run-file f provided-inputs {}))
   ([f provided-inputs opts]
-   (let [_ (validate/check-versions! (first (str/split (str f) #"#" 2)))
-         doc (pre/preprocess-file f (select-keys opts [:backend :basedir]))]
-     (run doc
-          ;; job File formats may use the document's $namespaces prefixes
-          (stg/expand-formats provided-inputs (:fleur/namespaces doc))
-          opts))))
+   (run-loaded (load-document f opts) provided-inputs opts)))

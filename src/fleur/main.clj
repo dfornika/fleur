@@ -2,11 +2,14 @@
   "Command-line entry point for running CWL documents, following the `cwl-runner`
    convention:
 
-     cwl-runner [options] <document.cwl> [<job.json|job.yml>]
+     cwl-runner [options] <document.cwl> [<job.json|job.yml>] [--<input> value ...]
 
    The CWL process is preprocessed (cwljava by default) and run; its bound
    outputs are written to stdout as a JSON object. Inputs come from a job file
-   (JSON or YAML); with no job file, declared defaults are used."
+   (JSON or YAML) and/or flags named after the document's inputs, which can
+   also take samplesheets and file patterns (see `fleur.inputs`); declared
+   defaults fill the rest. Fleur's own options go before the document (they
+   are also accepted after it unless an input has the same name)."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.walk :as walk]
@@ -14,6 +17,7 @@
             [clojure.data.json :as json]
             [clj-yaml.core :as yaml]
             [fleur.config :as config]
+            [fleur.inputs :as inputs]
             [fleur.log :as log]
             [fleur.process :as process]
             [fleur.staging :as stg]
@@ -50,6 +54,11 @@
    [nil  "--backend NAME" "Preprocessing backend: cwljava (default), clojure, or schema-salad-tool"
     :parse-fn keyword
     :validate [#{:cwljava :clojure :schema-salad-tool} "must be cwljava, clojure, or schema-salad-tool"]]
+   [nil  "--sheet FILE" "Fill array inputs from the columns of a samplesheet (parallel arrays; see --map)"]
+   [nil  "--map COL=INPUT,..." "With --sheet: which column fills which array input (default: matching names)"
+    :multi true :update-fn (fnil conj [])]
+   [nil  "--make-template" "Print a job-file template (YAML) for the document and exit"]
+   [nil  "--make-samplesheet INPUT" "Print a samplesheet header (CSV) for a record or record-array input and exit"]
    [nil  "--log-file PATH" "Write a detailed EDN run log to PATH"]
    [nil  "--progress" "Force the live progress display on stderr"]
    [nil  "--no-progress" "Disable the live progress display (use plain lines)"]
@@ -119,12 +128,15 @@
    \newline
    ["Fleur - a Common Workflow Language runner"
     ""
-    "Usage: cwl-runner [options] <document.cwl> [<job.json|job.yml>]"
+    "Usage: cwl-runner [options] <document.cwl> [<job.json|job.yml>] [--<input> value ...]"
     ""
     "Options:"
     summary
     ""
-    "The process is run and its output object is printed to stdout as JSON."]))
+    "The process is run and its output object is printed to stdout as JSON."
+    "Inputs come from the job file and/or flags named after the document's inputs;"
+    "`cwl-runner <document.cwl> --help` lists them. Record-array inputs take a"
+    "samplesheet (--samples sheet.csv) or a file pattern (--samples 'fq/*_R{1,2}.fq.gz')."]))
 
 (defn load-job
   "Read a CWL input job file (JSON or YAML) into a keyword-keyed map. Returns an
@@ -151,10 +163,45 @@
    `fleur.process/run-file`."
   ([cwl-file job-file] (run-document cwl-file job-file {}))
   ([cwl-file job-file opts]
+   (run-document cwl-file job-file opts nil))
+  ([cwl-file job-file opts job]
    (let [doc-basedir (parent-dir cwl-file)
          job-basedir (or (parent-dir job-file) doc-basedir)
-         opts (merge {:basedir doc-basedir :job-basedir job-basedir} opts)]
-     (:boundOutputs (process/run-file cwl-file (load-job job-file) opts)))))
+         opts (merge {:basedir doc-basedir :job-basedir job-basedir} opts)
+         doc (or (:fleur/doc opts) (process/load-document cwl-file opts))]
+     (:boundOutputs (process/run-loaded doc (or job (load-job job-file)) (dissoc opts :fleur/doc))))))
+
+(def ^:private option-arity
+  "Fleur option name (long without `--`, or the short letter) -> number of
+   values it takes, for options given after the document."
+  (into {}
+        (for [[short long-spec] cli-options
+              :let [[long-name arg] (str/split long-spec #" " 2)
+                    arity (if (and arg (not (str/starts-with? arg "["))) 1 0)]
+              n (cond-> [(subs long-name 2)] short (conj (subs short 1)))]
+          [n arity])))
+
+(defn split-args
+  "Split the command line into Fleur options, the document, the job file and
+   the input flags: options (`tools.cli`, in order) up to the document; then
+   an optional job file (the next argument when it does not start with `-`);
+   the rest are input flags (and any Fleur options after the document).
+   Returns `{:options :errors :summary :cwl-file :job-file :input-args}`."
+  [args]
+  (let [{:keys [options arguments errors summary]}
+        (cli/parse-opts (normalize-resume-args args) cli-options :in-order true)
+        [cwl-file & more] arguments
+        [job-file input-args] (if (and (first more) (not (str/starts-with? (first more) "-")))
+                                [(first more) (rest more)]
+                                [nil more])]
+    {:options options :errors errors :summary summary
+     :cwl-file cwl-file :job-file job-file :input-args (vec input-args)}))
+
+(defn- exit-error!
+  "Print `msg` (prefixed) to stderr and exit with `code`."
+  [code msg]
+  (binding [*out* *err*] (println (str "cwl-runner: " msg)))
+  (System/exit code))
 
 (defn- json-number
   "Big integral doubles (beyond the exact long range, e.g. a YAML integer
@@ -178,9 +225,19 @@
                        (walk/postwalk json-number))
                   :escape-slash false))
 
+(defn- with-late-options
+  "Merge Fleur options found after the document (`fleur-args`) into
+   `options`; returns [options errors]."
+  [options fleur-args]
+  (if (empty? fleur-args)
+    [options nil]
+    (let [{late :options errs :errors args :arguments}
+          (cli/parse-opts (normalize-resume-args fleur-args) cli-options)]
+      [(merge-with (fn [a b] (if (and (vector? a) (vector? b)) (into a b) b)) options late)
+       (concat errs (map #(str "unexpected argument " (pr-str %)) args))])))
+
 (defn -main [& args]
-  (let [{:keys [options arguments errors summary]}
-        (cli/parse-opts (normalize-resume-args args) cli-options)]
+  (let [{:keys [options errors summary cwl-file job-file input-args]} (split-args args)]
     (cond
       (:help options)    (do (println (usage summary)) (System/exit 0))
       (:version options) (do (println "cwl-runner (Fleur)" version) (System/exit 0))
@@ -193,22 +250,54 @@
         (println (yaml/generate-string (config/printable (effective-config options)) :dumper-options {:flow-style :block}))
         (System/exit 0)
         (catch clojure.lang.ExceptionInfo e
-          (binding [*out* *err*] (println "cwl-runner:" (ex-message e)))
-          (System/exit 2)))
-      (empty? arguments) (binding [*out* *err*]
+          (exit-error! 2 (ex-message e))))
+      (nil? cwl-file)    (binding [*out* *err*]
                            (println "error: no CWL document given\n")
                            (println (usage summary))
                            (System/exit 2))
+      (and job-file (not (.isFile (io/file job-file))))
+      (exit-error! 2 (str "job file not found: " job-file))
       :else
-      (let [[cwl-file job-file] arguments
+      (let [doc-basedir (parent-dir cwl-file)
+            doc (try (process/load-document cwl-file (cond-> {:basedir doc-basedir}
+                                                       (:backend options) (assoc :backend (:backend options))))
+                     (catch Throwable e (exit-error! 1 (str "error: " (.getMessage e)))))
+            ;; input flags first (they may carry Fleur options given after the document)
+            first-pass (try (inputs/parse-args (inputs/declared-inputs doc) input-args option-arity)
+                            (catch clojure.lang.ExceptionInfo e
+                              (exit-error! 2 (str (ex-message e) "\n(see: cwl-runner " cwl-file " --help)"))))
+            [options late-errors] (with-late-options options (:fleur-args first-pass))
+            _ (when (seq late-errors) (exit-error! 2 (str/join "\n" late-errors)))
+            _ (cond
+                (:help? first-pass)
+                (do (println (inputs/help-text doc cwl-file)) (System/exit 0))
+                (:make-template options)
+                (do (print (inputs/template-yaml doc cwl-file)) (flush) (System/exit 0))
+                (:make-samplesheet options)
+                (try (println (inputs/sheet-header doc (:make-samplesheet options))) (System/exit 0)
+                     (catch clojure.lang.ExceptionInfo e (exit-error! 2 (ex-message e)))))
+            job (try (load-job job-file)
+                     (catch Exception e (exit-error! 2 (str "could not read job file " job-file ": " (.getMessage e)))))
+            {:keys [job warnings]}
+            (try (inputs/build-job doc job {:args input-args
+                                            :sheet (:sheet options)
+                                            :mapping (inputs/parse-mapping (:map options))
+                                            :fleur-arity option-arity})
+                 (catch clojure.lang.ExceptionInfo e
+                   (exit-error! 2 (ex-message e))))
+            _ (doseq [w warnings] (binding [*out* *err*] (println (str "cwl-runner: warning: " w))))
+            _ (when-let [missing (seq (inputs/missing-required (inputs/declared-inputs doc) job))]
+                (exit-error! 2 (str "missing required input" (when (next missing) "s") ": "
+                                    (str/join ", " (map #(str "--" (:id %)) missing))
+                                    " (see: cwl-runner " cwl-file " --help)")))
             cfg (try (effective-config options)
                      (catch clojure.lang.ExceptionInfo e
-                       (binding [*out* *err*] (println "cwl-runner:" (ex-message e)))
-                       (System/exit 2)))
+                       (exit-error! 2 (ex-message e))))
             opts (cond-> {:workdir (cli-workdir options cfg)
                           :config cfg
                           :document (.getPath (.getAbsoluteFile (io/file cwl-file)))
-                          :command-line (vec args)}
+                          :command-line (vec args)
+                          :fleur/doc doc}
                    (contains? options :resume) (assoc :resume (if (str/blank? (:resume options))
                                                                 true
                                                                 (:resume options)))
@@ -224,7 +313,7 @@
                     :console-level console-level
                     :progress? (progress-enabled? options)})
         (try
-          (let [result (run-document cwl-file job-file opts)]
+          (let [result (run-document cwl-file job-file opts job)]
             (log/shutdown!)                     ; flush stderr/file before the result
             (println (output-json result))
             (flush)
