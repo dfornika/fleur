@@ -601,6 +601,7 @@
                                 :workdir (:dir task) :resources (:resources task)})
             result (execute! run task)
             _ (log/task-done! (cond-> {:step label :path (:path task) :exit (:exit result)
+                                       :success? (boolean (success? task result))
                                        :workdir (:dir task) :run-msecs (:run-msecs result)}
                                 (:job-id result) (assoc :job-id (:job-id result))
                                 (:reason result) (assoc :reason (:reason result))))

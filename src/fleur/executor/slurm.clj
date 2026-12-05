@@ -536,7 +536,9 @@
                             (Semaphore. (int (:queueSize cfg)) true)
                             (atom []) (atom nil))
         start (fn [name f]
-                (doto (Thread. ^Runnable f (str "fleur-slurm-" name))
+                ;; bound-fn*: the poller/submitter record events (job state)
+                ;; into the run's sink (fleur.events/*sink*), bound by with-run
+                (doto (Thread. ^Runnable (bound-fn* f) (str "fleur-slurm-" name))
                   (.setDaemon true)
                   .start))
         hook (Thread. ^Runnable

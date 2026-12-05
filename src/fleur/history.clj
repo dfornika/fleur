@@ -6,6 +6,9 @@
 
      .fleur/
        runs/<run-id>/run.edn          the run record (below), rewritten at the end
+       runs/<run-id>/events.jsonl     the run's lifecycle events, one JSON object
+                                      per line (fleur.events; `replay` rebuilds
+                                      the run's state from it)
        runs/<run-id>/inputs.json      the input object the run started with
                                       (absolute paths; a valid job file)
        runs/<run-id>/cache/<hh>/<cache-key>.edn
@@ -205,6 +208,11 @@
                [:path :location "path" "location"])
        x))
    v))
+
+(defn events-file
+  "`runs/<run-id>/events.jsonl`: the run's lifecycle events (`fleur.events`)."
+  ^File [workdir run-id]
+  (io/file (run-dir workdir run-id) "events.jsonl"))
 
 (defn inputs-file
   "`runs/<run-id>/inputs.json`: the input object a run was started with."

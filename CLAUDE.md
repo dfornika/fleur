@@ -84,6 +84,17 @@ The codebase is organized into these namespaces:
   index; `find-run` resolves `--resume` refs (last run / name / id / unique id
   prefix). All writes are atomic (temp file + rename); one directory per run
   so a later `fleur clean` can prune runs.
+- `fleur.events`: a run's lifecycle as an event stream and its live state as
+  a value. Every `fleur.log` event is also recorded (`record!`) into the
+  current run's sink (`*sink*`, bound by `fleur.engine/with-run`, conveyed by
+  the engine's virtual threads and the SLURM executor's threads): stamped
+  `{:seq :t :event :data}`, folded into the run's state atom by the pure
+  `apply-event`, and appended to `.fleur/runs/<id>/events.jsonl`, all under
+  one lock. The state (run, counts, workflows/steps by path with scatter
+  progress, tasks by work dir with status/exit/job id/queue state, images,
+  warnings) uses only event timestamps, so `replay` of the file rebuilds the
+  exact live state. The run context carries the sink as `:events`; library
+  callers can pass their own atom as `:fleur.events/state`.
 - `fleur.workdir`: Nextflow-style task directories
   `<workdir>/<hh>/<rest-of-hash>/` holding `.command.sh` (shell-quoted argv,
   `exec`ed), `.command.run` (self-contained bash wrapper: cd into `out/`,
@@ -309,12 +320,15 @@ scroll up as `✓` lines while a live block at the bottom tracks the running
 steps — one line with its scatter `k/n`, `step X/N`, and elapsed when a single
 step runs; a summary line plus one line per running step when several run
 concurrently — driven by the `progress-handler` in `fleur.log`; step events
-carry a unique `:path` key), and a **plain per-event line** fallback.
+carry a unique `:path` key), and a **plain per-event line** fallback. The
+live view keeps no state of its own: it renders the current run's
+`fleur.events` state (`progress-view` → `render-live`), so it must run as a
+synchronous handler.
 The live view is **off by default** (conservative): pass `--progress` to opt in;
 `-q`/`--no-progress` keep it off. (The JVM has no cheap stderr-isatty check and
 `System/console` is nil whenever stdout is redirected — the common `… > out.json`
 case — so we don't auto-enable.) `progress-enabled?` in `fleur.main` computes
-this; the live rendering (`update-progress`, `render-live`) is pure and
+this; the live rendering (`progress-view`, `render-live`) is pure and
 unit-tested.
 
 `-v/--verbose` lowers the (plain) stderr view to debug (shows commands/scatter
@@ -348,7 +362,8 @@ Test files live in `test/`: `fleur.command-line-tool-test`,
 (hashing, work-dir layout, failure report, outdir publishing), `fleur.cache-test`
 (`--resume`: hits/misses, partial workflow resume, scatter reorder, deep
 hashing, output validation, failed tasks, concurrent runs, history), and
-`fleur.benchmark-test`, `fleur.inputs-test` (flags, samplesheets, discovery,
+`fleur.benchmark-test`, `fleur.events-test` (reducer, JSON round trip, replay = live state,
+failed/resumed/concurrent runs), `fleur.inputs-test` (flags, samplesheets, discovery,
 templates, and a samplesheet-driven run recording `inputs.json`);
 `fleur.workflow-test` also covers scheduler concurrency
 and fail-fast; `fleur.config-test` (parsing, validation messages, merging,

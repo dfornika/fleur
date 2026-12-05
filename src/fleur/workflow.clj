@@ -574,7 +574,7 @@
         run (engine/run-context opts)
         wf-name (or (some-> (:label workflow)) (some-> (:id workflow) name) "workflow")
         wf-t0 (log/now-nanos)
-        _ (log/workflow-start! {:name wf-name :n-steps (count order)})
+        _ (log/workflow-start! {:name wf-name :n-steps (count order) :path (str/join "/" (:task-path opts))})
         ;; Dataflow: each step is a future that starts (on a virtual thread) once
         ;; the futures of the steps it draws from have completed. Independent
         ;; steps — and scatter jobs within a step — therefore run concurrently,
@@ -606,7 +606,7 @@
                                oid ospec
                                (resolve-linked env (:outputSource ospec) (:linkMerge ospec)
                                                (:pickValue ospec) (name oid)))]))]
-    (log/workflow-done! {:name wf-name :run-msecs (log/msecs-since wf-t0)})
+    (log/workflow-done! {:name wf-name :run-msecs (log/msecs-since wf-t0) :path (str/join "/" (:task-path opts))})
     (assoc workflow :boundOutputs bound)))
 
 (defn run

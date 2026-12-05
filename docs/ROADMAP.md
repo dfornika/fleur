@@ -291,6 +291,14 @@ this cheap. Order matters: each step is useful on its own. Not gated on
 Phase 5: 6a/6b can start any time, and 6a should land before the Phase 4
 report/`fleur log` work so those build on the same navigation model.
 
+### 6a.0 Event stream + run state ✅
+- `fleur.events`: every lifecycle event is recorded into the run's sink, folded
+  into a state value by a pure reducer, and appended to
+  `.fleur/runs/<id>/events.jsonl`; `replay` rebuilds the identical state, so
+  live and finished runs look the same. The live progress display renders this
+  state. This is the source for 6a (handle, datafy/nav), 6c (`snapshot`,
+  `subscribe`), and Phase 4's trace file and `fleur log`.
+
 ### 6a. Navigable run state (datafy/nav) + Portal
 - A **run handle** returned by the library API (`fleur.api/run!`, async): a
   derefable view of the live run state (status, steps, scatter jobs, tasks,

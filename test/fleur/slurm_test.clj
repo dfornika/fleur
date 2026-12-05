@@ -6,6 +6,7 @@
    cancellation, queue-size throttling, flaky squeue/sbatch and exit-code lag.
    Plus an end-to-end workflow with retries through the engine."
   (:require [clojure.test :refer [deftest testing is]]
+            [fleur.events :as events]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [fleur.config :as config]
@@ -301,10 +302,11 @@
                                 "steps" {"shout" {"mem" "500M"}}})
           cfg (assoc cfg :slurm {:commands (fake-commands state-dir) :pollInterval 0.1
                                  :exitcodeReadTimeout 3.0})
+          state (atom (events/initial-state))
           {:keys [value signals]}
           (t/with-signals
             (process/run scatter-wf {:xs ["a" "b" "c"] :marker (str workdir "/marker")}
-                         {:workdir workdir :config cfg}))
+                         {:workdir workdir :config cfg :fleur.events/state state}))
           retry (first (filter #(= :fleur.log/task-retry (:id %)) signals))
           scripts (map slurp (filter #(str/ends-with? (.getName %) ".script")
                                      (.listFiles (io/file state-dir "jobs"))))]
@@ -313,4 +315,10 @@
       (is (= 4 (count scripts)) "3 jobs + 1 retry")
       (is (= 1 (count (filter #(str/includes? % "--mem=1000M") scripts))) "the retry got 2x memory")
       (is (= 3 (count (filter #(str/includes? % "--mem=500M") scripts))))
-      (is (some #(and (= :fleur.log/run-start (:id %)) (= :slurm (get-in % [:data :executor]))) signals)))))
+      (is (some #(and (= :fleur.log/run-start (:id %)) (= :slurm (get-in % [:data :executor]))) signals))
+      (testing "job events from the executor's own threads reach the run state"
+        (let [tasks (vals (:tasks @state))]
+          (is (= 4 (count tasks)))
+          (is (every? :job-id tasks) "every task has its SLURM job id")
+          (is (= {:succeeded 3 :retried 1} (frequencies (map :status tasks))))
+          (is (= :oom (:reason (first (filter #(= :retried (:status %)) tasks))))))))))
