@@ -1,0 +1,137 @@
+{"request":
+ {"type":"object",
+  "properties":
+  {"jsonrpc":{"const":"2.0"},
+   "id":{"anyOf":[{"type":"integer"}, {"type":"string"}]},
+   "method":
+   {"type":"string",
+    "enum":
+    ["cancel", "hello", "nav", "read", "snapshot", "subscribe",
+     "unsubscribe"]},
+   "params":{"type":"object", "additionalProperties":{}}},
+  "required":["jsonrpc", "id", "method"]},
+ "response":
+ {"anyOf":
+  [{"type":"object",
+    "properties":
+    {"jsonrpc":{"const":"2.0"},
+     "id":{"anyOf":[{"type":"integer"}, {"type":"string"}]},
+     "result":{}},
+    "required":["jsonrpc", "id", "result"]},
+   {"type":"object",
+    "properties":
+    {"jsonrpc":{"const":"2.0"},
+     "id":
+     {"oneOf":
+      [{"anyOf":[{"type":"integer"}, {"type":"string"}]},
+       {"type":"null"}]},
+     "error":
+     {"type":"object",
+      "properties":
+      {"code":{"type":"integer"},
+       "message":{"type":"string"},
+       "data":{}},
+      "required":["code", "message"]}},
+    "required":["jsonrpc", "id", "error"]}]},
+ "notification":
+ {"type":"object",
+  "properties":
+  {"jsonrpc":{"const":"2.0"},
+   "method":{"type":"string", "enum":["event"]},
+   "params":
+   {"type":"object",
+    "properties":
+    {"seq":{"type":"integer"},
+     "t":{"type":"integer"},
+     "event":{"type":"string"},
+     "data":{"type":"object", "additionalProperties":{}}},
+    "required":["seq", "t", "event", "data"]}},
+  "required":["jsonrpc", "method", "params"]},
+ "error":
+ {"type":"object",
+  "properties":
+  {"code":{"type":"integer"}, "message":{"type":"string"}, "data":{}},
+  "required":["code", "message"]},
+ "methods":
+ {"cancel":
+  {"params":{"type":"object", "properties":{}},
+   "result":
+   {"type":"object",
+    "properties":{"cancelled":{"type":"boolean"}},
+    "required":["cancelled"]}},
+  "hello":
+  {"params":
+   {"type":"object",
+    "properties":
+    {"version":{"type":"integer"}, "client":{"type":"string"}},
+    "required":["version"]},
+   "result":
+   {"type":"object",
+    "properties":
+    {"protocol":{"const":"fleur"},
+     "version":{"type":"integer"},
+     "server":{"type":"string"},
+     "capabilities":{"type":"array", "items":{"type":"string"}},
+     "run":
+     {"type":"object",
+      "properties":
+      {"run-id":{"type":"string"},
+       "name":{"oneOf":[{"type":"string"}, {"type":"null"}]},
+       "workdir":{"type":"string"}},
+      "required":["run-id", "workdir"]}},
+    "required":
+    ["protocol", "version", "server", "capabilities", "run"]}},
+  "nav":
+  {"params":
+   {"type":"object",
+    "properties":
+    {"path":
+     {"type":"array",
+      "items":{"anyOf":[{"type":"string"}, {"type":"integer"}]}},
+     "depth":{"type":"integer", "minimum":0, "maximum":8}},
+    "required":["path"]},
+   "result":
+   {"type":"object",
+    "properties":
+    {"path":
+     {"type":"array",
+      "items":{"anyOf":[{"type":"string"}, {"type":"integer"}]}},
+     "value":{}},
+    "required":["path", "value"]}},
+  "read":
+  {"params":
+   {"type":"object",
+    "properties":
+    {"path":{"type":"string"},
+     "offset":{"type":"integer"},
+     "limit":{"type":"integer", "minimum":0, "maximum":1048576}},
+    "required":["path"]},
+   "result":
+   {"type":"object",
+    "properties":
+    {"path":{"type":"string"},
+     "offset":{"type":"integer"},
+     "next":{"type":"integer"},
+     "size":{"type":"integer"},
+     "eof":{"type":"boolean"},
+     "data":{"type":"string"}},
+    "required":["path", "offset", "next", "size", "eof", "data"]}},
+  "snapshot":
+  {"params":{"type":"object", "properties":{}},
+   "result":
+   {"type":"object",
+    "properties":
+    {"seq":{"type":"integer"},
+     "state":{"type":"object", "additionalProperties":{}}},
+    "required":["seq", "state"]}},
+  "subscribe":
+  {"params":
+   {"type":"object",
+    "properties":{"since":{"type":"integer", "minimum":0}}},
+   "result":
+   {"type":"object",
+    "properties":{"seq":{"type":"integer"}},
+    "required":["seq"]}},
+  "unsubscribe":
+  {"params":{"type":"object", "properties":{}},
+   "result":{"type":"object", "properties":{}}}}}

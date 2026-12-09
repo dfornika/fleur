@@ -336,7 +336,17 @@ report/`fleur log` work so those build on the same navigation model.
 - Engine: `:fleur.engine/force` (step globs never taken from the cache).
 - Docs: "Fix and rerun" in `docs/repl.md`.
 
-### 6c. Run protocol + attach/detach
+### 6c. Run protocol + attach/detach (protocol ✅, attach to do)
+- ✅ Protocol v1 (`docs/protocol.md`): JSON-RPC 2.0 lines over the run's
+  Unix socket (`control.json` names it), Malli schemas in `fleur.protocol`
+  (requests validated with readable errors; JSON Schema generated into
+  `docs/protocol.schema.json`), `fleur.server`: `hello`, `snapshot`,
+  `subscribe` (backlog from `since`, then live, no gaps), `nav` (depth-limited
+  nav over the 6a views), `read` (page/tail work-dir files), `cancel`. On by
+  default for the CLI and `api/run!`.
+- Still to do: `fleur attach`, more actions (retry a task, pause/resume,
+  change step settings), optional TCP. The original plan follows.
+
 - The engine stays headless and publishes run state as a value plus an event
   stream (step/task lifecycle, executor/SLURM state, resource use).
 - A small, **language-neutral** protocol, so clients need not be Clojure:
