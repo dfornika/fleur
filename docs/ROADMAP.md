@@ -369,7 +369,13 @@ report/`fleur log` work so those build on the same navigation model.
 - Spec the protocol in `docs/protocol.md`; a conformance-style test drives a
   run through a socket client.
 
-### 6d. Cockpit TUI (separate client)
+### 6d. Cockpit TUI (separate client) (scaffold ✅)
+- ✅ Scaffold in `tui/` (Go 1.27, Bubble Tea v2 + Lip Gloss v2):
+  `fleur-tui [-w WORKDIR] [RUN]` follows a live run over the control socket
+  (`hello`, `subscribe` from 0, `read` for the stderr pane, `cancel`) or
+  replays a finished run's `events.jsonl`; header/counts, steps with scatter
+  progress, task table (status, exit, wall time, peak RSS), stderr tail.
+  Go was chosen over Textual (the spike step is skipped).
 - A separate program speaking the 6c protocol, so it can use the best TUI
   stack available rather than a JVM one (Lanterna/JLine 3 feel dated).
   Pick by a short spike (a step list + task table + stderr tail + mouse, over

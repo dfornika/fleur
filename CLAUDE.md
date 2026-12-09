@@ -431,6 +431,16 @@ table, the most common failure messages, and a diff (newly passing /
 regressions) against the committed baseline `conformance/passing.txt`. See
 `docs/ROADMAP.md` for the plan, scoreboard and working rules.
 
+### Cockpit TUI (`tui/`)
+A separate Go module (`github.com/dfornika/fleur/tui`, Go 1.27, Bubble Tea
+v2 / Lip Gloss v2 from `charm.land/...`): `internal/fleur` (run discovery
+from `.fleur/runs/*/events.jsonl` + `control.json`, socket client with an
+unbounded event queue), `internal/state` (a Go mirror of the parts of
+`fleur.events/apply-event` it shows), `internal/ui` (the model). Live runs go
+through the control socket; finished runs are replayed. `cd tui && go test
+./... && go build -o fleur-tui .` (Go is installed in `~/.local/go`). See
+`tui/README.md`.
+
 ### Example workflows and test data
 `workflows/` holds runnable examples: `gene-detection/` (BLAST, scatter),
 `variant-calling/` (bwa/samtools/bcftools, one sample), `read-qc/` (host
