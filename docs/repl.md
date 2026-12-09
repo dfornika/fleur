@@ -113,6 +113,42 @@ The event log is the run's history, so any moment can be reconstructed:
 A failed run shows where it stopped: the failing task is `:failed` with its
 exit code, and the steps and tasks that were still running are `:cancelled`.
 
+## Fix and rerun
+
+When a run fails, the failed task is data, and the fix-rerun loop reuses
+everything that did not change:
+
+```clojure
+(api/failed h)                  ; the failed tasks, navigable
+(def t (api/task h "count"))    ; one task: a step name, path or label ("stats/2")
+(:exit t)
+(api/shell-cmd t)               ;=> "bash /…/work/ab/cdef…/.command.run"  (rerun by hand)
+
+;; edit the tool or workflow file, then:
+(def h2 (api/rerun! h))         ; same document (read again), inputs and options;
+                                ; unchanged tasks come from the cache
+```
+
+`rerun!` resumes from the run: a task runs again only if its tool, inputs or
+settings changed, so editing one tool reruns that step and whatever its
+outputs feed. Overrides:
+
+```clojure
+(api/rerun! h {:from "call"})                    ; force a step (and so what follows)
+(api/rerun! h {:steps {"align" {:cpus 8}}})      ; step settings, as in the config
+(api/rerun! h {:inputs {:min_qual 30}})          ; merged over the recorded inputs
+(api/rerun! h {:doc "other.cwl"})                ; another document
+(api/retry! t {:mem "32G" :time "2h"})           ; rerun t's step with new settings
+```
+
+`retry!` is a `rerun!` of the task's run with `:from` its step and the
+settings for that step: upstream tasks are reused and the rest of the
+workflow continues. A past run reruns the same way: `(api/rerun!
+(api/load-run "brave_curie"))` uses its recorded document and `inputs.json`.
+
+`tasks` takes a step glob like the config's `steps` (`"sample/*"`, `"ma*"`);
+`task` wants exactly one job and lists the candidates otherwise.
+
 ## Library notes
 
 - Fleur is quiet as a library; call `(fleur.log/init! {})` for the stderr

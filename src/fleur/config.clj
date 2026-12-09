@@ -444,6 +444,13 @@
             {}
             (:steps cfg))))
 
+(defn step-matches?
+  "Does any of the step `globs` match a task with `label` and `path` (see
+   `step-candidates`)?"
+  [globs label path]
+  (let [cands (step-candidates label path)]
+    (boolean (some (fn [g] (let [re (glob->regex g)] (some #(re-matches re %) cands))) globs))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Retry policy
 ;;; ---------------------------------------------------------------------------

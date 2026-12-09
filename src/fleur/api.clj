@@ -133,7 +133,9 @@
         {`p/nav (fn [_ k v]
                   (case k
                     :workdir (file-view v)
-                    v))}))))
+                    v))
+         ;; which run it belongs to, for `retry!`
+         ::run (select-keys (:run state) [:run-id :workdir])}))))
 
 (defn- prefix? [pre path]
   (and (< (count pre) (count path)) (= pre (subvec (vec path) 0 (count pre)))))
@@ -191,7 +193,7 @@
 
 (defn- status-of [state] (get-in state [:run :status]))
 
-(deftype RunHandle [run-id workdir state result engine-run cancel-requested]
+(deftype RunHandle [run-id workdir state result engine-run cancel-requested spec]
   clojure.lang.IDeref
   (deref [_] (state-view @state))
 
@@ -206,6 +208,8 @@
     (case k
       :run-id run-id :workdir workdir :state state :result result
       :engine-run engine-run :cancel-requested cancel-requested
+      ;; how it was started: {:doc :inputs :opts}, for `rerun!`
+      :spec spec
       not-found))
 
   p/Datafiable
@@ -330,6 +334,11 @@
                            :profiles (:profiles opts)
                            :implicit? (not (:no-config opts))})))
 
+(defonce ^:private handles
+  ;; run id -> handle of the runs started in this JVM, so `retry!` on a task
+  ;; view finds the live handle (with its in-memory doc and options)
+  (atom {}))
+
 (defn run!
   "Start running `doc` against `inputs` in the background; returns a handle
    (see the namespace doc) at once.
@@ -354,7 +363,9 @@
          result (promise)
          engine-run (promise)
          cancel-requested (atom false)
-         h (RunHandle. id workdir st result engine-run cancel-requested)
+         h (RunHandle. id workdir st result engine-run cancel-requested
+                       {:doc doc :inputs inputs :opts (assoc opts :workdir workdir)})
+         _ (swap! handles assoc id h)
          on-start (fn [run]
                     (deliver engine-run run)
                     (when @cancel-requested (engine/cancel-run! run)))]
@@ -367,7 +378,7 @@
                                     {:workdir workdir :session-id id :config cfg
                                      :fleur.events/state st
                                      ::engine/on-start on-start})
-                       file? (assoc :document (str doc))
+                       file? (assoc :document (.getAbsolutePath (io/file (str doc))))
                        (and doc-base (not (:basedir opts))) (assoc :basedir doc-base))
                loaded (if file? (process/load-document (str doc) ropts) doc)
                [job job-base] (load-inputs loaded inputs)
@@ -391,7 +402,7 @@
 ;;; Past runs
 ;;; ---------------------------------------------------------------------------
 
-(defn- finished-handle [workdir run-id state]
+(defn- finished-handle [workdir run-id state spec]
   (let [result (promise)]
     (deliver result (if (#{:failed :cancelled} (status-of state))
                       {:error (ex-info (str "run " (get-in state [:run :name]) " "
@@ -400,7 +411,7 @@
                                        {:fleur/error :run :state (status-of state)})}
                       {:value (get-in state [:run :outputs])}))
     (let [ep (promise)] (deliver ep nil)
-         (RunHandle. run-id workdir (atom state) result ep (atom false)))))
+         (RunHandle. run-id workdir (atom state) result ep (atom false) spec))))
 
 (defn load-run
   "A handle on a past run in `workdir` (default `default-workdir`), its state
@@ -419,7 +430,14 @@
               (events/replay f)
               ;; a run from before events were recorded: what run.edn says
               (assoc (events/initial-state) :run (select-keys rec [:run-id :name :status :start :end :error])))]
-     (finished-handle workdir (:run-id rec) (update st :run #(merge {:workdir workdir} %))))))
+     (finished-handle workdir (:run-id rec) (update st :run #(merge {:workdir workdir} %))
+                      ;; enough to `rerun!` it: the document and the recorded inputs
+                      {:doc (when-let [d (:document rec)]
+                              (if (.isAbsolute (io/file d)) d (.getPath (io/file (:cwd rec) d))))
+                       :inputs (let [f (hist/inputs-file workdir (:run-id rec))]
+                                 (when (.exists f) (json/read-str (slurp f) :key-fn keyword)))
+                       :opts (cond-> {:workdir workdir}
+                               (:cache-mode rec) (assoc :cache (:cache-mode rec)))}))))
 
 (defn runs
   "The runs recorded in `workdir` (default `default-workdir`), newest first:
@@ -467,3 +485,114 @@
   [h]
   (let [f (hist/inputs-file (:workdir h) (:run-id h))]
     (when (.exists f) (json/read-str (slurp f) :key-fn keyword))))
+
+;;; ---------------------------------------------------------------------------
+;;; REPL-driven development: find tasks, rerun, retry
+;;; ---------------------------------------------------------------------------
+
+(defn- step-of
+  "The step path of a task path, without scatter indices: `\"sample/align\"`."
+  [path]
+  (str/join "/" (filter string? path)))
+
+(defn tasks
+  "The task views of a run (navigable, see `task-view`), in start order; with
+   `ref`, those matching it: a step glob as in the config's `steps` (the step
+   path `outer/inner`, the innermost step name, or the task label such as
+   `stats/2`; `*` and `?` work)."
+  ([h] (tasks h nil))
+  ([h ref]
+   (let [st (state h)]
+     (vec (for [dir (:task-order st)
+                :let [t (get-in st [:tasks dir])]
+                :when (or (nil? ref) (config/step-matches? [(str ref)] (:label t) (:path t)))]
+            (task-view st dir))))))
+
+(defn failed
+  "The failed tasks of a run (task views)."
+  [h]
+  (filterv #(= :failed (:status %)) (tasks h)))
+
+(defn task
+  "The one task of a run matching `ref` (see `tasks`); of several attempts at
+   the same job, the last. Throws, listing the candidates, when `ref` matches
+   several jobs (e.g. a scattered step: use its label, `stats/2`) or none."
+  [h ref]
+  (let [ts (tasks h ref)
+        by-path (vals (reduce (fn [m t] (assoc m (:path t) t)) (array-map) ts))]
+    (case (count by-path)
+      1 (first by-path)
+      0 (throw (ex-info (str "no task matches " (pr-str ref) "; tasks: "
+                             (str/join ", " (distinct (map :label (tasks h)))))
+                        {:ref ref}))
+      (throw (ex-info (str (count by-path) " tasks match " (pr-str ref) ": "
+                           (str/join ", " (map :label by-path)))
+                      {:ref ref :labels (mapv :label by-path)})))))
+
+(defn shell-cmd
+  "A command that reruns `task` (a task view) by hand, in its work dir:
+   `bash <dir>/.command.run` (it cds into `out/`, sets the environment and
+   redirections, and writes `.exitcode`). Its outputs in `out/` are
+   overwritten; the run's records are not touched."
+  [task]
+  (str "bash " (wd/shell-quote (wd/path (:workdir task) :command-run))))
+
+(defn- step-overrides
+  "`{glob {setting value}}` (keyword or string keys, values as in a config
+   file: `{:mem \"32G\" :cpus 8}`) as a normalized config."
+  [steps]
+  (when (seq steps)
+    (config/validate {"steps" (into {} (for [[g m] steps]
+                                         [(name g) (into {} (for [[k v] m] [(name k) v]))]))}
+                     "step overrides")))
+
+(defn rerun!
+  "Run `h`'s run again, resuming from it: the document is read again from
+   disk (so edits take effect), the inputs and options are the same, and
+   every task whose tool, inputs and settings are unchanged is reused from
+   the cache. A failed run continues where it failed. Returns a new handle.
+
+   `overrides`:
+   - `:from`    a step glob (or several): run these steps again even if
+                unchanged (their downstream steps follow, since their inputs
+                change);
+   - `:steps`   step settings for this run, `{glob {:mem \"32G\" :cpus 8 ...}}`
+                (as the config's `steps`; they win over the config);
+   - `:inputs`  a map merged over the recorded inputs (or a job file path /
+                input flags vector, used instead);
+   - `:doc`     another document (path or loaded map);
+   - any other `run!` option."
+  ([h] (rerun! h {}))
+  ([h {:keys [from steps doc] :as overrides}]
+   (let [{base-doc :doc base-inputs :inputs base-opts :opts} (:spec h)
+         doc (or doc base-doc
+                 (throw (ex-info "rerun!: this run's document is unknown; pass :doc" {:run-id (run-id h)})))
+         inputs (let [i (:inputs overrides)]
+                  (if (and (map? i) (or (nil? base-inputs) (map? base-inputs)))
+                    (merge base-inputs i)
+                    (if (contains? overrides :inputs) i base-inputs)))
+         opts (merge base-opts
+                     (dissoc overrides :from :steps :inputs :doc)
+                     {:resume (run-id h)})
+         cfg (config/merge-configs (run-config opts) (step-overrides steps))
+         from (cond (nil? from) nil (string? from) [from] :else (mapv str from))]
+     (run! doc inputs (cond-> (assoc (dissoc opts :config-files :profiles :no-config) :config cfg)
+                        from (assoc ::engine/force from))))))
+
+(defn retry!
+  "Run `task` (a task view, from `task`/`tasks`/`failed` or navigation) again
+   with changed step `settings` (`{:mem \"32G\" :cpus 8 :time \"2h\"}`, as the
+   config's `steps`), as part of a `rerun!` of its run: upstream tasks are
+   reused, the task's step (every scatter job of it) runs again with the new
+   settings, and the rest of the workflow continues. `h` (optional) is the
+   task's run; by default the handle it came from in this JVM, else the run
+   loaded from the work dir. Returns the new run's handle."
+  ([task settings] (retry! nil task settings))
+  ([h task settings]
+   (let [{:keys [run-id workdir]} (::run (meta task))
+         h (or h (get @handles run-id)
+               (when (and run-id workdir) (load-run workdir run-id))
+               (throw (ex-info "retry!: cannot tell which run this task belongs to; pass the handle"
+                               {:task (:label task)})))
+         step (step-of (:path task))]
+     (rerun! h {:from step :steps {step settings}}))))

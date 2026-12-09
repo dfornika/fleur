@@ -18,7 +18,8 @@
       :inflight   (atom #{task-id ...})        ; tasks submitted and not finished
       :failure    (atom nil|Throwable)         ; the run's first (root) failure
       :cancelled? (atom false)                 ; set on failure: start nothing new
-      :events     <fleur.events sink>}         ; live state atom + events.jsonl
+      :events     <fleur.events sink>          ; live state atom + events.jsonl
+      :force      nil|[\"glob\" ...]}          ; steps never taken from the cache
 
    It also provides the concurrency helpers the dataflow scheduler uses
    (`async`, `after`, `await-all`) with fail-fast semantics: the first real
@@ -433,7 +434,8 @@
              :inflight (atom #{})
              :failure (atom nil)
              :cancelled? (atom false)
-             :events snk}
+             :events snk
+             :force (seq (::force opts))}
         _ (when-let [on-start (::on-start opts)] (on-start run))
         t0 (System/nanoTime)
         finish! (fn [status err]

@@ -109,6 +109,12 @@ The codebase is organized into these namespaces:
   `state-view`/`step-view`/`task-view`/`file-view` attach `nav`: run →
   steps/tasks → work-dir files → contents (capped), task input → producing
   task. `runs`/`load-run` (replayed history), `events`/`states`/`state-at`.
+  6b: `tasks`/`task`/`failed` (step globs via `fleur.config/step-matches?`),
+  `shell-cmd`, `rerun!` (handle `:spec` {:doc :inputs :opts} — past runs from
+  `run.edn`/`inputs.json` — resumed from the run; `:from` →
+  `:fleur.engine/force` step globs skip the cache lookup in `fleur.task`;
+  `:steps` step-setting overrides; `:inputs` merged), `retry!` (task view
+  meta `::run` → the JVM's handle registry or `load-run`).
 - `fleur.workdir`: Nextflow-style task directories
   `<workdir>/<hh>/<rest-of-hash>/` holding `.command.sh` (shell-quoted argv,
   `exec`ed), `.command.run` (self-contained bash wrapper: cd into `out/`,
@@ -377,7 +383,8 @@ Test files live in `test/`: `fleur.command-line-tool-test`,
 (`--resume`: hits/misses, partial workflow resume, scatter reorder, deep
 hashing, output validation, failed tasks, concurrent runs, history), and
 `fleur.benchmark-test`, `fleur.api-test` (handle, nav, provenance, timeline,
-history, cancel), `fleur.events-test` (reducer, JSON round trip, replay = live state,
+history, cancel), `fleur.rerun-test` (fail → fix → rerun, `:from`, `retry!`,
+input overrides, past-run rerun, task lookup), `fleur.events-test` (reducer, JSON round trip, replay = live state,
 failed/resumed/concurrent runs), `fleur.inputs-test` (flags, samplesheets, discovery,
 templates, and a samplesheet-driven run recording `inputs.json`);
 `fleur.workflow-test` also covers scheduler concurrency

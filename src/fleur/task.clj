@@ -625,7 +625,8 @@
   (let [{:keys [task tool context container-argv]} (build tool opts)
         label (:label task)
         cmd (or container-argv (:argv task))]
-    (if-let [rec (when (= 1 (:attempt task))
+    (if-let [rec (when (and (= 1 (:attempt task))
+                            (not (some-> (:force run) (config/step-matches? label (:path task)))))
                    (some-> (:resume-from run)
                            :run-id
                            (as-> rid (cache/lookup (:workdir run) rid (:cache-key task)))))]

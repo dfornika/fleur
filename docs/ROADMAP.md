@@ -325,13 +325,16 @@ report/`fleur log` work so those build on the same navigation model.
   `sacct` figures as a cross-check, and live (in-flight) usage sampling for
   the cockpit.
 
-### 6b. REPL-driven pipeline development
-- From a REPL: inspect a failed task as data, edit the tool/workflow, and
-  `rerun!` from that step; the cache reuses unchanged upstream tasks, so the
-  loop is seconds, not a fresh run.
-- Helpers: `(task run "align")`, `(rerun! run {:from "call"})`, `(retry!
-  task {:mem "32G"})`, `(shell-cmd task)` (copy-pasteable command to rerun by
-  hand).
+### 6b. REPL-driven pipeline development ✅
+- `fleur.api`: `tasks`/`task`/`failed` find tasks by step glob or label;
+  `shell-cmd` gives a command to rerun one by hand; `rerun!` re-reads the
+  document, reuses the recorded inputs and options and resumes (unchanged
+  tasks cached; `:from` forces steps, `:steps` overrides step settings,
+  `:inputs` merges new inputs); `retry!` reruns a task's step with new
+  settings (`{:mem "32G"}`) as part of a rerun. Past runs (`load-run`)
+  rerun from `run.edn` + `inputs.json`.
+- Engine: `:fleur.engine/force` (step globs never taken from the cache).
+- Docs: "Fix and rerun" in `docs/repl.md`.
 
 ### 6c. Run protocol + attach/detach
 - The engine stays headless and publishes run state as a value plus an event
