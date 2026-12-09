@@ -437,6 +437,12 @@
              :events snk
              :force (seq (::force opts))}
         _ (when-let [on-start (::on-start opts)] (on-start run))
+        ;; the run control socket (fleur.server): clients attach to the run
+        srv (when (::control-socket? opts)
+              (try ((requiring-resolve 'fleur.server/start!) run snk)
+                   (catch Exception e
+                     (log/config-warning! {:message (str "no control socket for this run: " (.getMessage e))})
+                     nil)))
         t0 (System/nanoTime)
         finish! (fn [status err]
                   (let [tasks @(:stats run)]
@@ -479,4 +485,5 @@
         (finish! (if (cancelled-by-user? run e) :cancelled :failed) e)
         (throw e))
       (finally
+        (when srv ((requiring-resolve 'fleur.server/stop!) srv))
         (when owned? (ex/shutdown! executor))))))

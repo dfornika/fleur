@@ -311,6 +311,7 @@
    :state (or state (atom (initial-state)))
    :seq (atom 0)
    :lock (Object.)
+   :listeners (atom {})
    :file (some-> file io/file)
    :writer (when file
              (io/make-parents (io/file file))
@@ -334,7 +335,29 @@
            (try (.write w (str (event->json ev) "\n"))
                 (.flush w)
                 (catch Exception _ nil)))
+         (doseq [f (vals @(:listeners snk))]
+           (try (f ev) (catch Exception _ nil)))
          ev)))))
+
+(defn subscribe!
+  "Call `f` with every event recorded into `snk` from now on, after first
+   calling it with the already-recorded events whose `:seq` is above `since`
+   (read back from the events file), all in order with no gap or
+   duplicate. `f` runs under the sink's lock, so it must not block (queue
+   the event). Returns the seq of the last event delivered before live ones.
+   `k` identifies the subscription for `unsubscribe!`."
+  [snk k f since]
+  (locking (:lock snk)
+    (let [backlog (when-let [file (:file snk)]
+                    (when (.exists ^File file)
+                      (filter #(> (:seq %) since) (read-events file))))]
+      (doseq [ev backlog] (f ev))
+      (swap! (:listeners snk) assoc k f)
+      @(:seq snk))))
+
+(defn unsubscribe!
+  [snk k]
+  (swap! (:listeners snk) dissoc k))
 
 (defn close!
   "Close a sink's file writer."

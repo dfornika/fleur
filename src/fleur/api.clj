@@ -374,7 +374,8 @@
          (let [file? (not (map? doc))
                doc-base (when file? (.getAbsolutePath (.getParentFile (.getAbsoluteFile (io/file (str doc))))))
                cfg (run-config opts)
-               ropts (cond-> (merge (dissoc opts :config-files :profiles :no-config)
+               ropts (cond-> (merge {::engine/control-socket? true}
+                                    (dissoc opts :config-files :profiles :no-config)
                                     {:workdir workdir :session-id id :config cfg
                                      :fleur.events/state st
                                      ::engine/on-start on-start})

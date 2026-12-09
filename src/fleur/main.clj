@@ -62,6 +62,7 @@
    [nil  "--log-file PATH" "Write a detailed EDN run log to PATH"]
    [nil  "--progress" "Force the live progress display on stderr"]
    [nil  "--no-progress" "Disable the live progress display (use plain lines)"]
+   [nil  "--no-control-socket" "Do not open the run's control socket (for `fleur attach`/the TUI)"]
    ["-v" "--verbose" "Verbose run feedback on stderr (debug level)"]
    ["-q" "--quiet" "Quiet: only warnings and errors on stderr"]
    ["-h" "--help" "Show this help and exit"]
@@ -294,6 +295,7 @@
                      (catch clojure.lang.ExceptionInfo e
                        (exit-error! 2 (ex-message e))))
             opts (cond-> {:workdir (cli-workdir options cfg)
+                          :fleur.engine/control-socket? (not (:no-control-socket options))
                           :config cfg
                           :document (.getPath (.getAbsoluteFile (io/file cwl-file)))
                           :command-line (vec args)
