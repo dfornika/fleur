@@ -32,12 +32,17 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Live progress display (TTY)
 ;;;
-;;; A handler that renders a nextflow-style live view to stderr: finished steps
-;;; print permanent lines that scroll up, while a live block at the bottom
-;;; tracks the running steps. It keeps no state of its own: it renders the
-;;; current run's state (`fleur.events`, the same value the run handle and the
-;;; event log expose). `progress-view` and `render-live` are pure (and
-;;; unit-tested); the handler is a thin I/O wrapper.
+;;; The default view on a terminal (see `fleur.main`): a block redrawn in
+;;; place, with a header (spinner, run, steps, task counts, elapsed) and one
+;;; row per step, laid out like the TUI's Steps pane (a step of a scattered
+;;; sub-workflow is one row counting its runs; each running step names its
+;;; latest task's tag, as Nextflow does). Only the run's first line, warnings,
+;;; errors and the summary print above it; when the run ends, the final block
+;;; stays on screen. It keeps no state of its own: it renders the current
+;;; run's state (`fleur.events`, the same value the run handle and the event
+;;; log expose). `step-rows` and `render-live` are pure (and unit-tested); the
+;;; handler is a thin I/O wrapper that also redraws on a timer so the clock
+;;; and spinner move between events.
 ;;; ---------------------------------------------------------------------------
 
 (def ^:private erase-line "\r\u001b[K")   ; CR + clear-to-end-of-line
@@ -45,110 +50,234 @@
 (def ^:private spinner-frames
   ["⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏"])
 
-(defn progress-view
-  "What the live block shows, from a run state (`fleur.events`):
-     {:total-steps n :completed k :run-start ms :done? bool
-      :running [{:step :scatter {:done :n} :start ms
-                 :tags [..]} ...]                             ; in start order
-      :jobs    [:pending|:running ...]}                       ; batch jobs (SLURM)
-   `:tags` are the tags (`fleur:tag`) of the step's tasks still in flight
-   (also those of nested sub-workflow steps), in task start order.
-   Nested sub-workflows add their steps to the totals; the run is done when
-   the outermost workflow (path \"\") has finished, or the run has."
+(defn- index-seg?
+  "A scatter index in a path (an integer, or digits once the path went
+   through a string key)."
+  [x]
+  (or (integer? x) (and (string? x) (boolean (re-matches #"\d+" x)))))
+
+(defn- group-key
+  "A step or task path without its scatter indices: [\"per_sample\" 3 \"qc\"]
+   -> \"per_sample/qc\"."
+  [path]
+  (str/join "/" (map str (remove index-seg? path))))
+
+(defn- run-key [path] (str/join "/" (map str path)))
+
+(defn- parent-key
+  "For a step inside a scattered sub-workflow, the key of that scattered
+   step's run ([\"per_sample\" 3 \"qc\"] -> \"per_sample\"); nil otherwise."
+  [path]
+  (let [path (vec path)
+        i (last (keep-indexed (fn [i x] (when (index-seg? x) i)) path))]
+    (when i (run-key (subvec path 0 i)))))
+
+(def ^:private in-flight #{:submitted :queued :running})
+
+(defn- task-index
+  "One pass over the tasks: the run keys (with all their prefixes) that have
+   a task running right now, failed tasks per step group, and the latest
+   in-flight task's tag per step group (and each enclosing group)."
+  [state]
+  (reduce
+   (fn [acc t]
+     (let [path (vec (:path t))
+           segs (map str (remove index-seg? path))
+           acc (cond-> acc
+                 (= :running (:status t))
+                 (update :running-at into (map #(run-key (take % path)) (range 1 (inc (count path)))))
+                 (= :failed (:status t))
+                 (update-in [:failed-in (group-key path)] (fnil inc 0)))]
+       (if (and (:tag t) (in-flight (:status t)))
+         (reduce (fn [acc n]
+                   (let [k (str/join "/" (take n segs))
+                         cur (get-in acc [:tag-at k])]
+                     (if (or (nil? cur) (>= (or (:start t) 0) (:start cur)))
+                       (assoc-in acc [:tag-at k] {:tag (:tag t) :start (or (:start t) 0)})
+                       acc)))
+                 acc (range 1 (inc (count segs))))
+         acc)))
+   {:running-at #{} :failed-in {} :tag-at {}}
+   (vals (:tasks state))))
+
+(defn step-rows
+  "The live block's step rows from run state `state` (`fleur.events`), in
+   order of first start. A step of a scattered sub-workflow runs once per
+   scatter job and is one row (keyed by its path without scatter indices,
+   `per_sample/qc`) counting its runs; other steps are a row each.
+     {:key :status (:running|:waiting|:done|:skipped|:failed|:cancelled)
+      :done :total            ; progress: scatter jobs, or a group's runs
+      :start :end             ; epoch ms (end nil while active)
+      :running :waiting :failed :skipped :cancelled   ; counts (groups)
+      :tag}                   ; the latest in-flight task's tag, if any
+   A running step none of whose tasks is running yet (all queued or
+   submitted) is :waiting."
   [state]
   (let [steps (:steps state)
-        active (for [wd (:task-order state)
-                     :let [t (get-in state [:tasks wd])]
-                     :when (and (:tag t) (#{:submitted :queued :running} (:status t)))]
-                 t)
-        tags-of (fn [path]
-                  (let [n (count path)]
-                    ;; step paths come from strings ("align/0/bwa"):
-                    ;; compare scatter indices as strings
-                    (vec (distinct (for [t active
-                                         :let [tp (mapv str (:path t))]
-                                         :when (and (>= (count tp) n) (= path (subvec tp 0 n)))]
-                                     (:tag t))))))]
-    {:total-steps (let [n (get-in state [:counts :steps-total])] (when (pos? (or n 0)) n))
-     :completed (get-in state [:counts :steps-done] 0)
-     :run-start (or (get-in state [:workflows "" :start]) (get-in state [:run :start]) 0)
-     :done? (boolean (or (get-in state [:workflows "" :end])
-                         (#{:succeeded :failed :cancelled} (get-in state [:run :status]))))
-     :running (vec (for [k (:step-order state)
-                         :let [s (get steps k)]
-                         :when (= :running (:status s))]
-                     (let [tags (tags-of (mapv str (:path s)))]
-                       (cond-> {:step (:name s) :scatter (some-> (:scatter s) (select-keys [:done :n]))
-                                :start (:start s)}
-                         (seq tags) (assoc :tags tags)))))
-     :jobs (vec (keep :queue (vals (:tasks state))))}))
+        {:keys [running-at failed-in tag-at]} (task-index state)
+        ordered (keep #(get steps %) (:step-order state))
+        groups (group-by #(group-key (:path %)) ordered)
+        order (distinct (map #(group-key (:path %)) ordered))]
+    (vec
+     (for [k order
+           :let [rs (get groups k)
+                 parents (distinct (keep #(parent-key (:path %)) rs))
+                 failed (get failed-in k 0)
+                 active (filter #(= :running (:status %)) rs)
+                 n-run (count (filter #(running-at (run-key (:path %))) active))
+                 starts (keep :start rs)
+                 tag (when (seq active) (:tag (get tag-at k)))]]
+       (if (empty? parents)
+         (let [s (first rs)
+               st (case (:status s)
+                    :running (if (pos? n-run) :running :waiting)
+                    :done (if (pos? failed) :failed :done)
+                    (:status s))]
+           (cond-> {:key k :status st :start (:start s) :end (:end s) :failed failed}
+             (:scatter s) (assoc :done (get-in s [:scatter :done]) :total (get-in s [:scatter :n]))
+             tag (assoc :tag tag)))
+         (let [total (max (count rs)
+                          (reduce + (keep #(get-in steps [% :scatter :n]) parents)))
+               n-active (count active)
+               by (frequencies (map :status rs))
+               ended (- (count rs) n-active)
+               st (cond (pos? n-run) :running
+                        (pos? n-active) :waiting
+                        (pos? failed) :failed
+                        (pos? (get by :cancelled 0)) :cancelled
+                        (< ended total) :waiting
+                        (= (get by :skipped 0) (count rs)) :skipped
+                        :else :done)]
+           (cond-> {:key k :status st :done ended :total total
+                    :start (when (seq starts) (reduce min starts))
+                    :end (when (zero? n-active) (reduce max 0 (keep :end rs)))
+                    :running n-run :waiting (- n-active n-run) :failed failed
+                    :skipped (get by :skipped 0) :cancelled (get by :cancelled 0)}
+             tag (assoc :tag tag))))))))
 
-(defn- fmt-elapsed [ms]
-  (let [s (quot ms 1000)] (format "%d:%02d" (quot s 60) (mod s 60))))
+(defn- fmt-span
+  "A duration like the TUI's: `820ms`, `12.4s`, `3m05s`, `1h02m`."
+  [ms]
+  (let [ms (max 0 (long ms))
+        s (quot ms 1000)]
+    (cond (< ms 1000) (str ms "ms")
+          (< ms 60000) (format "%.1fs" (/ ms 1000.0))
+          (< s 3600) (format "%dm%02ds" (quot s 60) (mod s 60))
+          :else (format "%dh%02dm" (quot s 3600) (mod (quot s 60) 60)))))
 
-(def ^:private max-live-steps
-  "At most this many running steps get their own live line."
-  8)
+(def ^:private icons
+  {:running "●" :waiting "◌" :done "✓" :skipped "–" :failed "✗" :cancelled "⊘"})
 
-(def ^:private max-live-tags
-  "At most this many in-flight task tags are named on a step's live line."
-  3)
+(def ^:private colors   ; ANSI SGR, as the TUI
+  {:running "33" :waiting "34" :done "32" :skipped "90" :failed "31" :cancelled "90"})
 
-(defn- tag-list
-  "`a, b, c +2`: the first `max-live-tags` tags (each at most 24 chars), then
-   how many more; nil when there are none."
-  [tags]
-  (when (seq tags)
-    (let [cut #(if (> (count %) 24) (str (subs % 0 23) "…") %)
-          shown (map cut (take max-live-tags tags))
-          more (- (count tags) (count shown))]
-      (str (str/join ", " shown) (when (pos? more) (str " +" more))))))
+(defn- paint [color? code s]
+  (if (and color? code) (str "\u001b[" code "m" s "\u001b[0m") s))
+
+(defn- pad-r [s w] (str s (apply str (repeat (- w (count s)) \space))))
+(defn- pad-l [s w] (str (apply str (repeat (- w (count s)) \space)) s))
+
+(defn- clip
+  "Cut a plain line to `w` columns (so it never wraps, which would break
+   redrawing the block in place)."
+  [s w]
+  (if (> (count s) w) (str (subs s 0 (max 0 (dec w))) "…") s))
+
+(def ^:private count-slots [:running :waiting :failed :skipped :cancelled])
 
 (defn render-live
-  "Render the live block for run state `state` (`fleur.events`) at `now`
-   (epoch millis), or nil when no step is running. One running step renders
-   as a single line (`spinner  step  [tasks k/n]  [tags]  i/N steps  elapsed`,
-   tags being those of its in-flight tasks: `sampleA, sampleC +2`);
-   several render as a summary line followed by one line per running step (in
-   start order, capped, with a `… n more` line). Returns a string with no
-   trailing newline."
-  [state now]
-  (let [{:keys [total-steps completed run-start running jobs]} (progress-view state)
-        elapsed (max 0 (- now (or run-start 0)))
-        frame   (nth spinner-frames (mod (quot elapsed 80) (count spinner-frames)))
-        total   total-steps
-        done    completed
-        tasks   (fn [scatter] (str "tasks " (:done scatter) "/" (:n scatter)))
-        ;; batch-scheduler jobs (SLURM): how many wait in the queue / run
-        queue   (when (seq jobs)
-                  (let [f (frequencies jobs)]
-                    (str "jobs: " (get f :pending 0) " pending · " (get f :running 0) " running")))]
-    (case (count running)
-      0 nil
-      1 (let [{:keys [step scatter tags]} (first running)
-              idx (if total (min total (inc done)) (inc done))
-              parts (cond-> [frame (str step)]
-                      scatter (conj (tasks scatter))
-                      (seq tags) (conj (tag-list tags))
-                      true    (conj (str idx (when total (str "/" total)) " steps"))
-                      queue   (conj queue)
-                      true    (conj (fmt-elapsed elapsed)))]
-          (str "[fleur] " (str/join "   " parts)))
-      (let [shown (take max-live-steps running)
-            more  (- (count running) (count shown))
-            head  (str "[fleur] " (str/join "   " (cond-> [frame
-                                                              (str done (when total (str "/" total)) " steps done")
-                                                              (str (count running) " running")]
-                                                       queue (conj queue)
-                                                       true  (conj (fmt-elapsed elapsed)))))
-            line  (fn [{:keys [step scatter start tags]}]
-                    (str "[fleur]     ▸ "
-                         (str/join "   " (cond-> [(str step)]
-                                             scatter (conj (tasks scatter))
-                                             (seq tags) (conj (tag-list tags))
-                                             true    (conj (fmt-elapsed (max 0 (- now (or start now)))))))))]
-        (str/join "\n" (cond-> (into [head] (map line shown))
-                         (pos? more) (conj (str "[fleur]     … " more " more"))))))))
+  "Render the live block for run state `state` at `now` (epoch millis): a
+   header line, then one row per step (`step-rows`) in aligned columns
+   (`● per_sample/qc   31/40   2m05s   8 running   23 waiting   sample042`).
+   Options: `:cols`/`:lines` the terminal size (rows beyond it collapse:
+   finished steps into one line, then a `… n more` line; lines are cut to the
+   width), `:color?` ANSI colours, `:final?` the run has ended (no spinner).
+   Returns a string with no trailing newline, or nil before the run starts."
+  ([state now] (render-live state now {}))
+  ([state now {:keys [cols lines color? final?] :or {cols 120 lines 40}}]
+   (when (or (seq (:steps state)) (seq (:tasks state)) (get-in state [:run :start]))
+     (let [run-start (or (get-in state [:run :start]) (get-in state [:workflows "" :start]) now)
+           run-end (or (get-in state [:run :end]) (get-in state [:workflows "" :end]))
+           elapsed (- (or (when final? run-end) now) run-start)
+           frame (nth spinner-frames (mod (quot (max 0 elapsed) 100) (count spinner-frames)))
+           {:keys [tasks-executed tasks-cached tasks-failed retries]} (:counts state)
+           rows (step-rows state)
+           ;; steps as the rows count them (a scattered sub-workflow's step
+           ;; once, not once per job), as in the TUI's header
+           steps-total (reduce + (vals (into {} (for [[_ w] (:workflows state)]
+                                                  [(group-key (:path w)) (or (:n-steps w) 0)]))))
+           steps-done (count (filter #(#{:done :skipped} (:status %)) rows))
+           st (frequencies (map :status (vals (:tasks state))))
+           jobs (frequencies (keep :queue (vals (:tasks state))))
+           run-status (get-in state [:run :status])
+           head (str/join
+                 " · "
+                 (cond-> [(str (if final?
+                                 (let [k (case run-status :failed :failed :cancelled :cancelled :done)]
+                                   (paint color? (colors k) (icons k)))
+                                 frame)
+                               " " (or (get-in state [:run :name]) "run"))]
+                   (pos? (or steps-total 0)) (conj (str "steps " (or steps-done 0) "/" steps-total))
+                   true (conj (str/join ", " (cond-> []
+                                               (pos? (get st :running 0)) (conj (str (get st :running) " running"))
+                                               (pos? (+ (get st :submitted 0) (get st :queued 0)))
+                                               (conj (str (+ (get st :submitted 0) (get st :queued 0)) " waiting"))
+                                               true (conj (str (or tasks-executed 0) " done"))
+                                               (pos? (or tasks-cached 0)) (conj (str tasks-cached " cached"))
+                                               (pos? (or retries 0)) (conj (str retries " retried"))
+                                               (pos? (or tasks-failed 0)) (conj (str tasks-failed " failed")))))
+                   (seq jobs) (conj (str "jobs " (get jobs :pending 0) " pending, " (get jobs :running 0) " running"))
+                   true (conj (fmt-span elapsed))))
+           ;; too many rows for the terminal: finished steps collapse into one
+           ;; line, then the rest is cut with a "… n more" line
+           room (max 1 (- lines 2))
+           ended? #(#{:done :skipped} (:status %))
+           rows (if (<= (count rows) room)
+                  rows
+                  (let [fin (filter ended? rows)]
+                    (cond->> (remove ended? rows)
+                      (seq fin) (cons {:summary (str (count fin) " finished step"
+                                                     (when (> (count fin) 1) "s"))}))))
+           rows (if (<= (count rows) room)
+                  rows
+                  (conj (vec (take (dec room) rows))
+                        {:more (str "… " (- (count rows) (dec room)) " more")}))
+           steps-only (remove #(or (:summary %) (:more %)) rows)
+           prog #(when (:total %) (str (:done %) "/" (:total %)))
+           ;; a step cut off by the run's end stops at it
+           span #(when (:start %) (fmt-span (- (or (:end %) (when final? run-end) now) (:start %))))
+           cnt (fn [r k] (let [n (get r k 0)] (when (pos? n) (str n " " (name k)))))
+           key-w (reduce max 0 (map (comp count :key) steps-only))
+           prog-w (reduce max 0 (map (comp count str prog) steps-only))
+           span-w (reduce max 0 (map (comp count str span) steps-only))
+           slot-w (into {} (for [k count-slots]
+                             [k (reduce max 0 (map #(count (or (cnt % k) "")) steps-only))]))
+           row (fn [r]
+                 (cond
+                   (:summary r) [(str "  " (icons :done) " " (:summary r)) :done]
+                   (:more r) [(str "    " (:more r)) nil]
+                   :else
+                   (let [slots (str/join "  " (for [k count-slots :when (pos? (slot-w k))]
+                                                (pad-r (or (cnt r k) "") (slot-w k))))]
+                     [(str/trimr
+                       (str "  " (icons (:status r)) " " (pad-r (:key r) key-w)
+                            (when (pos? prog-w) (str "  " (pad-l (or (prog r) "") prog-w)))
+                            "  " (pad-l (or (span r) "") span-w)
+                            ;; the count columns keep their width even when empty,
+                            ;; so the tags line up
+                            (when (some pos? (vals slot-w)) (str "   " slots))
+                            (when (:tag r) (str "   " (:tag r)))))
+                      (:status r)])))
+           w (max 20 (dec cols))]
+       (str/join "\n"
+                 (cons (clip head w)
+                       (for [r rows
+                             :let [[line status] (row r)
+                                   line (clip line w)]]
+                         ;; colour the icon (the third character)
+                         (if (and color? status (> (count line) 3))
+                           (str (subs line 0 2) (paint color? (colors status) (subs line 2 3)) (subs line 3))
+                           line))))))))
 
 (defn- erase-lines
   "Escape sequence erasing a live block of `n` lines, with the cursor on its
@@ -157,42 +286,86 @@
   (apply str erase-line (repeat (dec n) "\u001b[1A\u001b[K")))
 
 (def ^:private permanent-ids
-  "Event ids that print a permanent (scrollback) line in progress mode; other
-   events only update the live line (or are file-only)."
-  #{::workflow-start ::step-done ::step-skipped ::image-pull ::tool-failed
-    ::resources-clamped ::workflow-done ::run-start ::run-summary ::task-cached
-    ::cache-warning ::config-warning ::task-retry ::executor-warning})
+  "Event ids that print a line above the live block: the run's first line,
+   warnings, errors and the summary. Step lifecycle, retries (counted in the
+   header) and image pulls show only in the block and the log file."
+  #{::run-start ::tool-failed ::resources-clamped ::run-summary
+    ::cache-warning ::config-warning ::executor-warning})
+
+(defn- run-ended? [state]
+  (boolean (or (get-in state [:workflows "" :end])
+               (#{:succeeded :failed :cancelled} (get-in state [:run :status])))))
 
 (defn progress-handler
-  "A Telemere handler fn that renders live progress to `writer` (stderr) from
-   the current run's state (`fleur.events/*sink*`). It must run synchronously
-   on the emitting thread (`:async false`): each event is recorded into the
-   run's state before its signal is created, and the sink binding is
-   thread-local. 0-arity (stop) clears any live block so the cursor ends on a
-   clean row."
-  [writer]
-  (let [lines (atom 0)]
-    (fn
-      ([]
-       (locking lines
-         (when (pos? @lines)
-           (.write writer (erase-lines @lines))
-           (.flush writer)
-           (reset! lines 0))))
-      ([signal]
-       (locking lines
-         (let [now  (System/currentTimeMillis)
-               perm (when (permanent-ids (:id signal)) (force (:msg_ signal)))
-               state (events/current-state)]
-           (when (pos? @lines) (.write writer (erase-lines @lines)))
-           (when perm (.write writer (str "[fleur] " perm "\n")))
-           (let [live (when (and state (not (:done? (progress-view state))))
-                        (render-live state now))]
-             (if live
-               (do (.write writer ^String live)
-                   (reset! lines (count (str/split-lines live))))
-               (reset! lines 0)))
-           (.flush writer)))))))
+  "A Telemere handler fn that renders the live block (`render-live`) to
+   `writer` (stderr) from the current run's state (`fleur.events/*sink*`).
+   It must run synchronously on the emitting thread (`:async false`): each
+   event is recorded into the run's state before its signal is created, and
+   the sink binding is thread-local. The run's sink is remembered so a
+   background timer (every `:tick-ms`, default 250; 0 = none) can redraw
+   the clock between events. When the run ends the final block is printed
+   for good. Options as `render-live` (`:cols`, `:lines`, `:color?`).
+   0-arity (stop) stops the timer and leaves the cursor below the block."
+  ([writer] (progress-handler writer {}))
+  ([^java.io.Writer writer {:keys [tick-ms] :or {tick-ms 250} :as opts}]
+   (let [lock (Object.)
+         lines (atom 0)
+         sink (atom nil)
+         final (atom false)
+         timer (atom nil)
+         redraw! (fn [state perm]   ; under lock
+                   (let [now (System/currentTimeMillis)]
+                     (when (pos? @lines) (.write writer (erase-lines @lines)) (reset! lines 0))
+                     (cond
+                       (or (nil? state) @final)
+                       (when perm (.write writer (str "[fleur] " perm "\n")))
+
+                       (run-ended? state) ; the final block stays; the summary goes below it
+                       (do (when-let [b (render-live state now (assoc opts :final? true))]
+                             (.write writer (str b "\n")))
+                           (reset! final true)
+                           (when perm (.write writer (str "[fleur] " perm "\n"))))
+
+                       :else
+                       (do (when perm (.write writer (str "[fleur] " perm "\n")))
+                           (when-let [b (render-live state now opts)]
+                             (.write writer ^String b)
+                             (reset! lines (count (str/split-lines b))))))
+                     (.flush writer)))
+         start-timer! (fn []
+                        (when (and (pos? tick-ms) (nil? @timer))
+                          (reset! timer
+                                  (doto (Thread. ^Runnable
+                                         (fn []
+                                           (try
+                                             (loop []
+                                               (Thread/sleep (long tick-ms))
+                                               (locking lock
+                                                 (when (and (pos? @lines) (not @final))
+                                                   (redraw! (some-> @sink :state deref) nil)))
+                                               (recur))
+                                             (catch InterruptedException _))))
+                                    (.setDaemon true)
+                                    (.setName "fleur-progress")
+                                    (.start)))))]
+     (fn
+       ([]
+        (locking lock
+          (some-> ^Thread @timer .interrupt)
+          (reset! timer nil)
+          (when (pos? @lines)
+            (.write writer "\n")
+            (.flush writer)
+            (reset! lines 0))))
+       ([signal]
+        (locking lock
+          (when-let [snk events/*sink*]
+            (when-not (identical? snk @sink) ; a new run
+              (reset! sink snk)
+              (reset! final false)))
+          (start-timer!)
+          (redraw! (some-> @sink :state deref)
+                   (when (permanent-ids (:id signal)) (force (:msg_ signal))))))))))
 
 (defn init!
   "Configure logging sinks. Options:
@@ -200,17 +373,18 @@
    - `:log-file`      path for the detailed EDN log (nil = no file sink)
    - `:console-level` min level for the stderr view (default `:info`)
    - `:file-level`    min level for the log file (default `:debug`)
-   - `:progress?`     when true, render a live progress display on stderr (a
-                      scrolling list of finished steps plus one live status line)
-                      instead of the plain per-event line view. The live view
-                      needs the :debug scatter events, so the global floor drops
-                      to :debug when it's on.
+   - `:progress?`     when true, render the live progress block on stderr
+                      (`progress-handler`) instead of the plain per-event line
+                      view. The live view needs the :debug scatter events, so
+                      the global floor drops to :debug when it's on.
+   - `:progress-opts` options for `progress-handler` (`:cols`, `:lines`,
+                      `:color?`, `:tick-ms`)
 
    Replaces Telemere's default stdout handler with a stderr console/progress
    handler and (when `:log-file` is set) an EDN file handler. Idempotent enough
    for CLI use; call once at startup."
   ([] (init! {}))
-  ([{:keys [log-file console-level file-level progress?]
+  ([{:keys [log-file console-level file-level progress? progress-opts]
      :or   {console-level :info file-level :debug}}]
    ;; The global floor must admit the lowest-level sink; per-handler :min-level
    ;; then gates each sink independently. A file sink or the progress view both
@@ -221,7 +395,7 @@
    ;; output never doubles.
    (if progress?
      (t/add-handler! :fleur/progress
-                     (progress-handler (io/writer System/err))
+                     (progress-handler (io/writer System/err) (or progress-opts {}))
                      {:min-level :debug :async false})
      (t/add-handler! :fleur/console
                      (t/handler:console {:stream (io/writer System/err)

@@ -24,3 +24,34 @@
   (testing "run a CommandLineTool with a File input"
     (let [out (main/run-document "resources/tar_extract.cwl" "resources/tar_extract-job.json")]
       (is (= "hello.txt" (get-in out [:example_out :basename]))))))
+
+(deftest progress-default-test
+  (let [enabled? #'fleur.main/progress-enabled?
+        on-tty (fn [env-map opts] (with-redefs [fleur.main/env #(get env-map %)] (enabled? opts)))]
+    (testing "on by default when bin/cwl-runner saw a terminal on stderr"
+      (is (true? (on-tty {"FLEUR_TTY" "1"} {})))
+      (is (false? (on-tty {"FLEUR_TTY" "1" "TERM" "dumb"} {})) "not on a dumb terminal"))
+    (testing "off when stderr is not a terminal (redirected, java -jar), unless forced"
+      (is (false? (on-tty {} {})))
+      (is (true? (on-tty {} {:progress true}))))
+    (testing "--no-progress, -q and -v use the plain lines"
+      (is (false? (on-tty {"FLEUR_TTY" "1"} {:no-progress true})))
+      (is (false? (on-tty {"FLEUR_TTY" "1"} {:quiet true})))
+      (is (false? (on-tty {"FLEUR_TTY" "1"} {:verbose true}))))))
+
+(deftest outputs-destination-test
+  (let [dest (fn [env-map opts]
+               (with-redefs [fleur.main/env #(get env-map %)]
+                 (some-> (main/outputs-destination opts) .getPath)))]
+    (testing "stdout redirected or piped (scripts, cwltest): stdout, as cwl-runners do"
+      (is (nil? (dest {} {})))
+      (is (nil? (dest {} {:outdir "res"}))))
+    (testing "stdout a terminal: outputs.json, in --outdir if given"
+      (is (= "./outputs.json" (dest {"FLEUR_STDOUT_TTY" "1"} {})))
+      (is (= "res/outputs.json" (dest {"FLEUR_STDOUT_TTY" "1"} {:outdir "res"}))))
+    (testing "--outputs wins either way"
+      (is (= "o.json" (dest {} {:outputs "o.json"})))
+      (is (= "o.json" (dest {"FLEUR_STDOUT_TTY" "1"} {:outputs "o.json"}))))))
+
+(deftest output-json-is-pretty-test
+  (is (= "{\n  \"n\": 1\n}" (main/output-json {:n 1}))))

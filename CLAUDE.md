@@ -262,7 +262,7 @@ The codebase is organized into these namespaces:
   document (tools.cli `:in-order`), then an optional job file, then input
   flags; it loads the document once (`fleur.process/load-document`), builds
   the job (`fleur.inputs/build-job`), checks required inputs, runs it
-  (`run-loaded`) and prints the bound outputs as JSON.
+  (`run-loaded`) and writes the bound outputs as JSON (`emit-outputs!`).
 
 The workflow involves:
 1. Preprocessing CWL files with schema-salad-tool to resolve references and validate schema
@@ -305,19 +305,24 @@ Run it directly, or via the wrapper in `bin/cwl-runner` (put it on your PATH):
 java -jar target/cwl-runner-0.1.0-standalone.jar <document.cwl> [<job.json|job.yml>]
 
 ln -s "$(pwd)/bin/cwl-runner" ~/.local/bin/cwl-runner
-cwl-runner resources/linear_math.cwl job.json      # prints the outputs as JSON
+cwl-runner resources/linear_math.cwl job.json > out.json   # the outputs as JSON
 ```
 The document is preprocessed (cwljava by default) and run; the bound outputs
-are written to stdout as a JSON object. `bin/cwl-runner` finds the jar via
+are written as a pretty-printed JSON object: to stdout when it is redirected
+or piped (the cwl-runner convention; cwltest relies on it), to `outputs.json`
+(in `--outdir`, else the current directory) when stdout is a terminal
+(`bin/cwl-runner` exports `FLEUR_STDOUT_TTY=1`), or to `--outputs FILE`;
+every successful run also keeps a copy in `.fleur/runs/<id>/outputs.json`. `bin/cwl-runner` finds the jar via
 `$FLEUR_JAR` or the newest `target/cwl-runner-*-standalone.jar`. Options:
-`--outdir DIR` (publish final outputs there; without it they stay in the work
+`--outputs FILE` (write the output object there), `--outdir DIR` (publish final outputs there; without it they stay in the work
 dir), `-w/--workdir DIR` (task work dirs; default `$FLEUR_WORKDIR`, else
 `./work`), `--resume [RUN]` (reuse unchanged tasks of the last run in the work
 dir, or of RUN — a run name or session id; a bare `--resume` followed by an
 existing file is treated as no-arg), `--cache {standard,deep}` (identify input
 files by path+size+mtime, or by content), `--max-cores N`/`--max-ram MIB` (local executor budget; default the
 machine), `--backend {cwljava,clojure,schema-salad-tool}`,
-`--log-file PATH`, `--progress`/`--no-progress`, `-v/--verbose`, `-q/--quiet`,
+`--log-file PATH`, `--progress`/`--no-progress` (live view on/off; on by
+default on a terminal), `-v/--verbose`, `-q/--quiet`,
 `--help`, `-V/--version`. Inputs (`docs/inputs.md`): `--<input> value` flags
 after the document (`cwl-runner doc.cwl --help` lists them), samplesheets /
 file patterns for record-array inputs, `--sheet FILE --map COL=INPUT,...`,
@@ -326,7 +331,7 @@ object as `<workdir>/.fleur/runs/<id>/inputs.json`. Run config (see `docs/config
 `-c/--config FILE` (repeatable), `-p/--profile a,b`, `--executor
 {local,slurm}`, `--container-engine {docker,apptainer,singularity,none}`,
 `--max-retries N`, `--no-config`, `--show-config`. The run header shows the
-executor, container engine and profiles. `--progress` also shows SLURM job
+executor, container engine and profiles. The live view also shows SLURM job
 counts (`jobs: N pending · M running`).
 
 ### HPC (SLURM + Apptainer) development
@@ -357,22 +362,29 @@ sinks:
   structured signals (argv, tool stderr, mounts, per-scatter-task progress, ...)
   at debug level.
 
-The stderr view has two forms: a **live progress display** (finished steps
-scroll up as `✓` lines while a live block at the bottom tracks the running
-steps — one line with its scatter `k/n`, the tags of its in-flight tasks
-(`sampleA, sampleC +2`), `step X/N`, and elapsed when a single
-step runs; a summary line plus one line per running step when several run
-concurrently — driven by the `progress-handler` in `fleur.log`; step events
-carry a unique `:path` key), and a **plain per-event line** fallback. The
-live view keeps no state of its own: it renders the current run's
-`fleur.events` state (`progress-view` → `render-live`), so it must run as a
-synchronous handler.
-The live view is **off by default** (conservative): pass `--progress` to opt in;
-`-q`/`--no-progress` keep it off. (The JVM has no cheap stderr-isatty check and
-`System/console` is nil whenever stdout is redirected — the common `… > out.json`
-case — so we don't auto-enable.) `progress-enabled?` in `fleur.main` computes
-this; the live rendering (`progress-view`, `render-live`) is pure and
-unit-tested.
+The stderr view has two forms: a **live progress display** and a **plain
+per-event line** view. The live view is a block redrawn in place (nothing
+scrolls up behind it): a header (spinner, run name, steps done/total counted
+as the TUI does, task counts, SLURM job counts, elapsed) and one row per step
+laid out like the TUI's Steps pane (`step-rows`: a step of a scattered
+sub-workflow is one row counting its runs, with aligned progress, elapsed,
+running/waiting/failed/skipped/cancelled counts and the latest in-flight
+task's tag, Nextflow-style). Rows beyond the terminal height collapse
+(finished steps into one line, then `… n more`); lines are cut to its width.
+Only the run's first line, warnings, task failures and the summary print
+above it; retries and image pulls are counted/logged only. When the run
+ends the final block stays on screen. It keeps no state of its own: it
+renders the current run's `fleur.events` state (`step-rows` →
+`render-live`, pure and unit-tested), so it must run as a synchronous
+handler; a timer thread redraws between events (the clock, spinner).
+The live view is **on by default when stderr is a terminal**: the JVM has no
+cheap isatty check (`System/console` is nil whenever stdout is redirected),
+so `bin/cwl-runner` checks `[ -t 2 ]` and exports `FLEUR_TTY=1` plus the
+terminal size (`FLEUR_COLUMNS`/`FLEUR_LINES`, via `stty size`). Without it
+(redirected stderr, plain `java -jar`, `TERM=dumb`) the plain lines are
+used; `--progress` forces the live view, `--no-progress`, `-q` and `-v` use
+the plain lines. `NO_COLOR` turns colour off. `progress-enabled?` in
+`fleur.main` computes this.
 
 `-v/--verbose` lowers the (plain) stderr view to debug (shows commands/scatter
 detail); `-q/--quiet` limits it to warnings/errors. Tool exit codes are now checked:
@@ -457,7 +469,7 @@ python only; scatter over sample records, `cwl.output.json`; also a benchmark
 case) and `multi-sample-variant-calling/` (index once, per-sample
 sub-workflow scattered over records, joint calling, truth scoring). `demo/`
 is a pipeline-shaped workflow of fake host-`python3` tools for watching runs
-(TUI, `--progress`) and the fix-and-rerun loop (a TUI proving ground:
+(TUI, the live progress view) and the fix-and-rerun loop (a TUI proving ground:
 nested scatter over samples then regions, `when`-skipped steps, `pickValue`,
 parallel branches, gathers): `--n` samples, durations in
 `[min_secs, max_secs]`, `fail_rate` (deterministic per-sample failures, only

@@ -2,7 +2,7 @@
 
 A pipeline-shaped workflow that does no real work. Use it to:
 
-- watch a run (the TUI, `--progress`);
+- watch a run (the TUI, or the CLI's live view);
 - try the REPL's fix-and-rerun loop;
 - smoke-test an executor.
 
@@ -57,7 +57,7 @@ From the repository root, run 100 samples, 8 at a time, with some transient
 failures:
 
 ```bash
-cwl-runner -c workflows/demo/fleur.yml --max-cores 8 workflows/demo/demo.cwl --n 100 --min-secs 10 --max-secs 60 --flaky-rate 0.05 --progress
+cwl-runner -c workflows/demo/fleur.yml --max-cores 8 workflows/demo/demo.cwl --n 100 --min-secs 10 --max-secs 60 --flaky-rate 0.05
 ```
 
 Then attach the TUI from another terminal. It picks the latest run in the

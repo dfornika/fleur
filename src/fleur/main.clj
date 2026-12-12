@@ -5,7 +5,8 @@
      cwl-runner [options] <document.cwl> [<job.json|job.yml>] [--<input> value ...]
 
    The CWL process is preprocessed (cwljava by default) and run; its bound
-   outputs are written to stdout as a JSON object. Inputs come from a job file
+   outputs are written as a JSON object to stdout, or, when stdout is a
+   terminal, to `outputs.json` (see `outputs-destination`; `--outputs FILE`). Inputs come from a job file
    (JSON or YAML) and/or flags named after the document's inputs, which can
    also take samplesheets and file patterns (see `fleur.inputs`); declared
    defaults fill the rest. Fleur's own options go before the document (they
@@ -17,6 +18,7 @@
             [clojure.data.json :as json]
             [clj-yaml.core :as yaml]
             [fleur.config :as config]
+            [fleur.history :as history]
             [fleur.inputs :as inputs]
             [fleur.log :as log]
             [fleur.process :as process]
@@ -60,8 +62,9 @@
    [nil  "--make-template" "Print a job-file template (YAML) for the document and exit"]
    [nil  "--make-samplesheet INPUT" "Print a samplesheet header (CSV) for a record or record-array input and exit"]
    [nil  "--log-file PATH" "Write a detailed EDN run log to PATH"]
-   [nil  "--progress" "Force the live progress display on stderr"]
-   [nil  "--no-progress" "Disable the live progress display (use plain lines)"]
+   [nil  "--outputs FILE" "Write the output object (JSON) to FILE instead of stdout"]
+   [nil  "--progress" "Live progress display on stderr even when not detected as a terminal"]
+   [nil  "--no-progress" "Plain log lines on stderr instead of the live progress display"]
    [nil  "--no-control-socket" "Do not open the run's control socket (for `fleur attach`/the TUI)"]
    ["-v" "--verbose" "Verbose run feedback on stderr (debug level)"]
    ["-q" "--quiet" "Quiet: only warnings and errors on stderr"]
@@ -84,17 +87,36 @@
           (recur more (conj out "--resume="))))
       :else (recur more (conj out a)))))
 
+(defn- env [k] (System/getenv k))
+
+(defn- stderr-tty?
+  "Whether stderr is a terminal, as `bin/cwl-runner` detected it (`[ -t 2 ]`
+   -> `FLEUR_TTY=1`): the JVM has no cheap isatty check (and `System/console`
+   is nil whenever stdout is redirected, the common `… > out.json` case). A
+   dumb terminal does not count."
+  []
+  (and (= "1" (env "FLEUR_TTY"))
+       (not= "dumb" (env "TERM"))))
+
 (defn- progress-enabled?
-  "Whether to show the live progress display. Conservative default: off unless
-   `--progress` is passed. (The JVM has no cheap stderr-isatty check and
-   `System/console` is nil whenever stdout is redirected — the common
-   `… > out.json` case — so we don't auto-enable; the user opts in.) `-q`/
-   `--no-progress` keep it off."
+  "Whether to show the live progress display: by default when stderr is a
+   terminal (see `stderr-tty?`), else with `--progress`. `--no-progress`,
+   `-q` and `-v` (which shows debug lines) use the plain line view."
   [options]
   (boolean
-   (and (:progress options)
-        (not (:no-progress options))
-        (not (:quiet options)))))
+   (and (not (:no-progress options))
+        (not (:quiet options))
+        (or (:progress options)
+            (and (stderr-tty?) (not (:verbose options)))))))
+
+(defn- progress-opts
+  "The terminal's size (`FLEUR_COLUMNS`/`FLEUR_LINES` from `bin/cwl-runner`,
+   else `COLUMNS`/`LINES`) and whether to use colour (not with `NO_COLOR`)."
+  []
+  (let [n (fn [& ks] (some #(some-> (env %) str/trim parse-long) ks))]
+    (cond-> {:color? (and (stderr-tty?) (str/blank? (env "NO_COLOR")))}
+      (n "FLEUR_COLUMNS" "COLUMNS") (assoc :cols (n "FLEUR_COLUMNS" "COLUMNS"))
+      (n "FLEUR_LINES" "LINES") (assoc :lines (n "FLEUR_LINES" "LINES")))))
 
 (defn cli-workdir
   "The CLI's task work directory: `--workdir`, else the config's `workdir`,
@@ -224,7 +246,35 @@
   [result]
   (json/write-str (->> (stg/finalize-output result)
                        (walk/postwalk json-number))
-                  :escape-slash false))
+                  :escape-slash false :indent true))
+
+(defn- stdout-tty?
+  "Whether stdout is a terminal, as `bin/cwl-runner` detected it (`[ -t 1 ]`
+   -> `FLEUR_STDOUT_TTY=1`)."
+  []
+  (= "1" (env "FLEUR_STDOUT_TTY")))
+
+(defn outputs-destination
+  "Where the CLI puts the output object: `--outputs FILE`; else, when stdout
+   is a terminal (where a big JSON blob only scrolls the run away),
+   `outputs.json` in `--outdir` (or the current directory); else nil, for
+   stdout (`> out.json`, pipes, cwltest: the cwl-runner convention)."
+  [options]
+  (cond (:outputs options) (io/file (:outputs options))
+        (stdout-tty?) (io/file (or (:outdir options) ".") "outputs.json")))
+
+(defn- emit-outputs!
+  "Write the output object `json`: to the run's history, then to its
+   destination (see `outputs-destination`) or stdout."
+  [options workdir run-id json]
+  (when run-id
+    (try (history/write-outputs! workdir run-id (str json "\n"))
+         (catch Exception _ nil)))   ; history is a convenience: never fail the run on it
+  (if-let [f (outputs-destination options)]
+    (do (io/make-parents f)
+        (spit f (str json "\n"))
+        (binding [*out* *err*] (println (str "[fleur] outputs written to " (.getPath f)))))
+    (println json)))
 
 (defn- with-late-options
   "Merge Fleur options found after the document (`fleur-args`) into
@@ -294,7 +344,9 @@
             cfg (try (effective-config options)
                      (catch clojure.lang.ExceptionInfo e
                        (exit-error! 2 (ex-message e))))
+            started (promise)               ; the run context, for its id
             opts (cond-> {:workdir (cli-workdir options cfg)
+                          :fleur.engine/on-start #(deliver started %)
                           :fleur.engine/control-socket? (not (:no-control-socket options))
                           :config cfg
                           :document (.getPath (.getAbsoluteFile (io/file cwl-file)))
@@ -313,11 +365,13 @@
                                 :else              :info)]
         (log/init! {:log-file (:log-file options)
                     :console-level console-level
-                    :progress? (progress-enabled? options)})
+                    :progress? (progress-enabled? options)
+                    :progress-opts (progress-opts)})
         (try
           (let [result (run-document cwl-file job-file opts job)]
             (log/shutdown!)                     ; flush stderr/file before the result
-            (println (output-json result))
+            (let [run (deref started 0 nil)]
+              (emit-outputs! options (:workdir run) (:session-id run) (output-json result)))
             (flush)
             (System/exit 0))
           (catch Throwable e
