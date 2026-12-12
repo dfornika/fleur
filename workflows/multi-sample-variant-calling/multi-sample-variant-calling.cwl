@@ -21,6 +21,9 @@ doc: |
   fields, a File[] with secondaryFiles into one joint step, optional
   inputs/outputs, and tool reuse across workflows (`../variant-calling/`).
 
+$namespaces:
+  fleur: https://github.com/dfornika/fleur#
+
 requirements:
   ScatterFeatureRequirement: {}
   SubworkflowFeatureRequirement: {}
@@ -93,6 +96,9 @@ steps:
   align:
     run: align-sample.cwl
     scatter: sample
+    # Fleur extension: every task of the sample's sub-workflow (bwa, sort,
+    # index) is tagged with the sample id
+    fleur:tag: $(inputs.sample.id)
     in:
       sample: samples
       reference: bwa_index/indexed_reference

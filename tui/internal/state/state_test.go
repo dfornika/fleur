@@ -63,3 +63,19 @@ func TestFailedRunCancelsWhatWasRunning(t *testing.T) {
 		t.Errorf("run = %+v failed %d", s.Run, s.Failed)
 	}
 }
+
+func TestTaskTags(t *testing.T) {
+	ev := func(seq int64, name string, d map[string]any) fleur.Event {
+		return fleur.Event{Seq: seq, T: seq, Event: name, Data: d}
+	}
+	s := Fold([]fleur.Event{
+		ev(1, "task-start", map[string]any{"step": "stats/2", "tag": "sampleC", "workdir": "/w/c"}),
+		ev(2, "task-cached", map[string]any{"step": "stats/0", "tag": "sampleA", "workdir": "/w/a"}),
+		ev(3, "task-start", map[string]any{"step": "report", "workdir": "/w/r"}),
+	})
+	for wd, want := range map[string]string{"/w/c": "stats/2 (sampleC)", "/w/a": "stats/0 (sampleA)", "/w/r": "report"} {
+		if got := s.Tasks[wd].Name(); got != want {
+			t.Errorf("%s: Name() = %q, want %q", wd, got, want)
+		}
+	}
+}

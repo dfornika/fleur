@@ -288,45 +288,51 @@
             {:level :debug :data data
              :msg (str "$ " (str/join " " argv))}))
 
-(defn tool-stderr! [{:keys [step stderr] :as data}]
+(defn task-name
+  "A task's display name: its label (step path + scatter index), followed by
+   its tag in parentheses when it has one, e.g. `align/2 (sampleC)`."
+  [step tag]
+  (if (str/blank? tag) (str step) (str step " (" tag ")")))
+
+(defn tool-stderr! [{:keys [step tag stderr] :as data}]
   (events/record! ::tool-stderr data)
   (t/event! ::tool-stderr
             {:level :debug :data data
-             :msg (str "stderr[" step "]: " (first (str/split-lines (str/trim stderr))))}))
+             :msg (str "stderr[" (task-name step tag) "]: " (first (str/split-lines (str/trim stderr))))}))
 
-(defn tool-failed! [{:keys [step exit workdir timed-out?] :as data}]
+(defn tool-failed! [{:keys [step tag exit workdir timed-out?] :as data}]
   (events/record! ::tool-failed data)
   (t/event! ::tool-failed
             {:level :error :data data
-             :msg (str "✗ " step (if timed-out? " timed out" (str " exited " exit))
+             :msg (str "✗ " (task-name step tag) (if timed-out? " timed out" (str " exited " exit))
                        (when workdir (str " (work dir: " workdir ")")))}))
 
 (defn task-start!
   "A task (one CommandLineTool invocation) was submitted to the executor."
-  [{:keys [step workdir] :as data}]
+  [{:keys [step tag workdir] :as data}]
   (events/record! ::task-start data)
   (t/event! ::task-start
             {:level :debug :data data
-             :msg (str "task " step " → " workdir)}))
+             :msg (str "task " (task-name step tag) " → " workdir)}))
 
 (defn task-done!
   "A task finished (successfully or not); carries its exit code and work dir."
-  [{:keys [step exit workdir run-msecs] :as data}]
+  [{:keys [step tag exit workdir run-msecs] :as data}]
   (events/record! ::task-done data)
   (t/event! ::task-done
             {:level :debug :data data
-             :msg (str "task " step " exit " exit
+             :msg (str "task " (task-name step tag) " exit " exit
                        (when run-msecs (str " (" (fmt-dur run-msecs) ")"))
                        " " workdir)}))
 
 (defn task-outputs!
   "A task's outputs were bound: the files it produced (path, size,
    checksum), for provenance. Recorded in the event log; debug on stderr."
-  [{:keys [step outputs] :as data}]
+  [{:keys [step tag outputs] :as data}]
   (events/record! ::task-outputs data)
   (t/event! ::task-outputs
             {:level :debug :data data
-             :msg (str "task " step " → " (count outputs) " output file(s)")}))
+             :msg (str "task " (task-name step tag) " → " (count outputs) " output file(s)")}))
 
 (defn resources-clamped!
   "A task requested more cores/RAM than the executor's whole budget and was
@@ -380,11 +386,11 @@
 (defn task-retry!
   "A failed task is retried (attempt `attempt` of `max-attempts`), possibly
    with escalated resources."
-  [{:keys [step attempt max-attempts reason exit resources] :as data}]
+  [{:keys [step tag attempt max-attempts reason exit resources] :as data}]
   (events/record! ::task-retry data)
   (t/event! ::task-retry
             {:level :warn :data data
-             :msg (str "↻ " step " failed ("
+             :msg (str "↻ " (task-name step tag) " failed ("
                        (if reason (clojure.core/name reason) (str "exit " exit))
                        "); retrying, attempt " attempt "/" max-attempts
                        (when resources (str " with " (fmt-res resources))))}))
@@ -423,11 +429,11 @@
 
 (defn task-cached!
   "A task was not executed: an identical earlier task's outputs were reused."
-  [{:keys [step workdir] :as data}]
+  [{:keys [step tag workdir] :as data}]
   (events/record! ::task-cached data)
   (t/event! ::task-cached
             {:level :info :data data
-             :msg (str "↺ " step " (cached)")}))
+             :msg (str "↺ " (task-name step tag) " (cached)")}))
 
 (defn cache-warning!
   "Something about caching/resume the user should know (no previous run, a

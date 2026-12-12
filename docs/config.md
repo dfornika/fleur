@@ -113,12 +113,14 @@ profiles:
 ### `steps`: per-step settings
 
 Each key is a glob. `*` matches any characters, including `/`, and `?`
-matches one character. A glob is tested against three names:
+matches one character. A glob is tested against these names:
 
 - the step path (`outer/inner` for a step in a sub-workflow, without scatter
   indices),
 - the innermost step name,
-- the task label.
+- the task label,
+- for a task with a [tag](tags.md): the tag itself, and `<step>:<tag>` for the
+  step path and for the innermost step name (`"align:sampleB": {mem: 32G}`).
 
 Every matching glob applies, in file order, and later ones win. Settings:
 
@@ -130,6 +132,7 @@ Every matching glob applies, in file order, and later ones win. Settings:
 | `partition`, `account`, `qos` | SLURM options for this step; they override the `slurm` section |
 | `clusterOptions` | extra sbatch options, appended to the `slurm` section's |
 | `maxRetries`, `retryOn` | override the `retry` section for this step |
+| `tag` | the task's [tag](tags.md), e.g. `"$(inputs.sample.id)"`. Overrides any `fleur:tag` in the document |
 
 ### `retry`: retries and resource escalation
 

@@ -324,7 +324,7 @@ func (m Model) tasks(width, rows int) string {
 			wall = m.elapsed(t.Start, t.End)
 		}
 		line := fmt.Sprintf("%s %-*s %-10s %4s %8s %6s", statusIcon[t.Status], labelW,
-			trunc(t.Label, labelW), t.Status, exit, wall, rss)
+			trunc(t.Name(), labelW), t.Status, exit, wall, rss)
 		if i == m.sel {
 			b.WriteString(selSty.Render(line) + "\n")
 		} else {
@@ -357,7 +357,7 @@ func (m Model) stderrPane(width, rows int) string {
 	if strings.TrimSpace(body) == "" {
 		body = dim.Render("(empty)")
 	}
-	return head.Render("stderr · "+t.Label) + "  " + dim.Render(trunc(t.Workdir, width-len(t.Label)-12)) + "\n" + body
+	return head.Render("stderr · "+t.Name()) + "  " + dim.Render(trunc(t.Workdir, width-len(t.Name())-12)) + "\n" + body
 }
 
 // View renders the screen.

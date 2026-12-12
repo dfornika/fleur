@@ -176,6 +176,7 @@
   ([tool image] (cache-key tool image :standard))
   ([tool image mode]
    (let [doc (-> tool
+                 (dissoc :fleur/tag)              ; display only
                  (update :inputs
                          (fn [inputs] (into {} (map (fn [[k i]] [k (dissoc i :value)]) inputs))))
                  strip-blank-node-ids)]
@@ -312,8 +313,8 @@
    partition, ...) and the escalation factors of earlier failed attempts
    (`:fleur/escalation` `{:memory f :time f}`), capped by the retry policy's
    `maxMemory`/`maxTime`."
-  [cfg label path opts]
-  (let [step (config/step-settings cfg label path)
+  [cfg label path tag opts]
+  (let [step (config/step-settings cfg label path tag)
         esc (:fleur/escalation opts)
         policy (config/retry-policy cfg step)]
     {:step step
@@ -360,6 +361,27 @@
 (defn- task-label [tool path]
   (if (seq path) (str/join "/" (map str path)) (clt/tool-label tool)))
 
+(defn- task-tag
+  "The task's tag (Nextflow's `tag`): a short per-task name such as a sample
+   id, shown next to its label in logs, events and the TUI. The first of the
+   config step setting `tag`, the enclosing workflow step's `fleur:tag`
+   (already evaluated, `:fleur/tag` in `opts`) and the tool's own `fleur:tag`,
+   expressions evaluated against the task's inputs. A tag that fails to
+   evaluate or is null/blank is dropped with a warning; it never fails a task."
+  [tool opts step-settings ctx js? label]
+  (let [ev (fn [src]
+             (try (let [v (expr/evaluate src ctx {:js? js?})]
+                    (when-not (or (nil? v) (and (string? v) (str/blank? v)))
+                      (if (string? v) v (expr/py-json-dumps v))))
+                  (catch Exception e
+                    (log/config-warning! {:step label
+                                          :message (str label ": tag " (pr-str src)
+                                                        " failed: " (ex-message e))})
+                    nil)))]
+    (or (some-> (:tag step-settings) ev)
+        (:fleur/tag opts)
+        (some-> (:fleur/tag tool) ev))))
+
 (defn- container-required?
   "True when DockerRequirement is under `requirements` (not just a hint)."
   [tool]
@@ -403,7 +425,12 @@
         image (when req (docker/docker-image req))
         path (vec (:task-path opts))
         attempt (or (:fleur/attempt opts) 1)
-        adj (adjustments (:config run) (task-label tool path) path opts)
+        label (task-label tool path)
+        ;; the tag first: step settings may match it (`align:sampleA`); it
+        ;; sees the inputs, not runtime.*
+        tag (task-tag tool opts (config/step-settings (:config run) label path)
+                      (clt/evaluation-context tool nil) js? label)
+        adj (adjustments (:config run) label path tag opts)
         mode (or (:cache-mode run) :standard)
         ikey (cache-key tool image mode)
         ;; a retry runs in a fresh directory: the failed attempt's stays for
@@ -421,11 +448,11 @@
                  (clt/add-input-secondary-files (clt/evaluation-context tool runtime)
                                                 (not (:fleur/nested? opts)))
                  clt/load-input-listings)
-        label (task-label tool path)
         ev (fn [v ctx] (when v (expr/evaluate v ctx {:js? js?})))
         keyed #(assoc % :cache-key (resolved-key % tool ikey mode))
         base (cond-> {:id hash :hash hash :input-key ikey :label label :path path :dir dir
                       :attempt attempt
+                      :tag tag
                       :success-codes (vec (or (seq (:successCodes tool)) [0]))
                       :runtime runtime}
                (executor-opts (:step adj)) (assoc :executor-opts (executor-opts (:step adj))))
@@ -531,7 +558,7 @@
   (let [err (wd/read-tail (stream-file task :stderr))
         wlog (wd/read-tail (wd/path (:dir task) :log) 5)
         indent #(str/join "\n" (map (fn [l] (str "    " l)) (str/split-lines %)))]
-    (str (:label task)
+    (str (log/task-name (:label task) (:tag task))
          (if (:timed-out? result)
            (str " timed out after " (get-in task [:resources :time-limit]) "s")
            (str " failed (exit " (:exit result)
@@ -572,9 +599,9 @@
     (wd/delete-dir! (:dir task))
     (cache/index! (:workdir run) (:session-id run) (:cache-key task) dir)
     (engine/count-task! run :cached)
-    (log/task-cached! {:step label :path (:path task) :cache-key (:cache-key task)
+    (log/task-cached! {:step label :tag (:tag task) :path (:path task) :cache-key (:cache-key task)
                        :workdir dir :resumed-from (get-in run [:resume-from :name])})
-    (log/task-outputs! {:step label :workdir dir :outputs (file-manifest (:outputs rec))})
+    (log/task-outputs! {:step label :tag (:tag task) :workdir dir :outputs (file-manifest (:outputs rec))})
     (assoc tool
            :commandLine cmd
            :task (assoc task :dir dir :cached? true)
@@ -626,19 +653,19 @@
         label (:label task)
         cmd (or container-argv (:argv task))]
     (if-let [rec (when (and (= 1 (:attempt task))
-                            (not (some-> (:force run) (config/step-matches? label (:path task)))))
+                            (not (some-> (:force run) (config/step-matches? label (:path task) (:tag task)))))
                    (some-> (:resume-from run)
                            :run-id
                            (as-> rid (cache/lookup (:workdir run) rid (:cache-key task)))))]
       {:bound (reuse run tool task cmd rec)}
       (let [_ (log/command! {:step label :argv cmd})
-            _ (log/task-start! {:step label :path (:path task) :hash (:hash task)
+            _ (log/task-start! {:step label :tag (:tag task) :path (:path task) :hash (:hash task)
                                 :cache-key (:cache-key task) :attempt (:attempt task)
                                 :workdir (:dir task) :resources (:resources task)
                                 :inputs (file-manifest (input-values tool) (:cache-mode run :standard))})
             result (execute! run task)
             usage (wd/read-usage (:dir task))
-            _ (log/task-done! (cond-> {:step label :path (:path task) :exit (:exit result)
+            _ (log/task-done! (cond-> {:step label :tag (:tag task) :path (:path task) :exit (:exit result)
                                        :success? (boolean (success? task result))
                                        :workdir (:dir task) :run-msecs (:run-msecs result)}
                                 (:job-id result) (assoc :job-id (:job-id result))
@@ -648,7 +675,7 @@
         (if-not (success? task result)
           {:failed result :task task}
           (do
-            (when (seq err) (log/tool-stderr! {:step label :stderr err}))
+            (when (seq err) (log/tool-stderr! {:step label :tag (:tag task) :stderr err}))
             (let [bound (-> tool
                             (assoc :commandLine cmd
                                    :task task
@@ -659,7 +686,7 @@
                                                      :run-msecs (:run-msecs result)})
                             (clt/bind-outputs context))]
               (validate/validate-outputs! bound (:boundOutputs bound))
-              (log/task-outputs! {:step label :workdir (:dir task)
+              (log/task-outputs! {:step label :tag (:tag task) :workdir (:dir task)
                                   :outputs (file-manifest (:boundOutputs bound))})
               (engine/count-task! run :executed)
               (record! run task (:boundOutputs bound) (:exit result))
@@ -706,13 +733,13 @@
                     result failed
                     reason (failure-reason result)
                     policy (config/retry-policy (:config run)
-                                                (config/step-settings (:config run) label (:path task)))
+                                                (config/step-settings (:config run) label (:path task) (:tag task)))
                     max-attempts (inc (:maxRetries policy 0))]
                 (if (and (< attempt max-attempts)
                          (not @(:cancelled? run))
                          (config/retryable? policy {:exit (:exit result) :reason reason}))
                   (let [esc' (escalate esc reason policy)]
-                    (log/task-retry! {:step label :path (:path task) :attempt (inc attempt)
+                    (log/task-retry! {:step label :tag (:tag task) :path (:path task) :attempt (inc attempt)
                                       :max-attempts max-attempts :reason reason
                                       :exit (:exit result) :workdir (:dir task)
                                       :job-id (:job-id result)
@@ -726,7 +753,7 @@
                                                        (:time-limit r) (update :time-limit #(long (Math/ceil (* % (/ (:time f') (:time f)))))))))})
                     (recur (inc attempt) esc'))
                   (let [stderr (wd/read-tail (stream-file task :stderr))]
-                    (log/tool-failed! {:step label :exit (:exit result) :workdir (:dir task)
+                    (log/tool-failed! {:step label :tag (:tag task) :exit (:exit result) :workdir (:dir task)
                                        :timed-out? (:timed-out? result) :reason reason
                                        :job-id (:job-id result) :attempt attempt
                                        :stderr stderr})

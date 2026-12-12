@@ -6,8 +6,9 @@ protocol in [`../docs/protocol.md`](../docs/protocol.md)); a **finished**
 one is replayed from its recorded `events.jsonl`.
 
 This is a scaffold: run header and counts, steps with scatter progress, a
-task table (status, exit code, wall time, peak memory), the selected task's
-stderr, and cancelling the run.
+task table (status, exit code, wall time, peak memory; tasks are named by
+label and [tag](../docs/tags.md), e.g. `stats/2 (sampleC)`), the selected
+task's stderr, and cancelling the run.
 
 ## Build and run
 

@@ -188,6 +188,7 @@
                    (cond-> {:workdir (:workdir d) :path (path-vec (:path d)) :label (:step d)
                             :attempt (or (:attempt d) 0) :hash (:hash d) :cache-key (:cache-key d)
                             :status :submitted :start t}
+                     (:tag d) (assoc :tag (:tag d))
                      (:resources d) (assoc :resources (:resources d))
                      (:inputs d) (assoc :inputs (vec (:inputs d)))))
 
@@ -217,9 +218,10 @@
 
       "task-cached"
       (-> state
-          (upsert-task (:workdir d) {:workdir (:workdir d) :path (path-vec (:path d)) :label (:step d)
-                                     :cache-key (:cache-key d) :status :cached :start t :end t
-                                     :resumed-from (:resumed-from d)})
+          (upsert-task (:workdir d) (cond-> {:workdir (:workdir d) :path (path-vec (:path d)) :label (:step d)
+                                             :cache-key (:cache-key d) :status :cached :start t :end t
+                                             :resumed-from (:resumed-from d)}
+                                      (:tag d) (assoc :tag (:tag d))))
           (update-in [:counts :tasks-cached] inc))
 
       "task-retry"

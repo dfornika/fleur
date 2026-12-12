@@ -34,6 +34,7 @@ type Usage struct {
 // Task is one tool invocation (keyed by its work directory).
 type Task struct {
 	Workdir, Label, Status, JobID, Reason string
+	Tag                                   string // fleur:tag, e.g. a sample id
 	Attempt                               int
 	Exit                                  *int
 	Start, End                            int64
@@ -91,6 +92,15 @@ func pathKey(v any) string {
 		return strings.Join(parts, "/")
 	}
 	return ""
+}
+
+// Name is the task's display name: its label, then its tag in parentheses
+// when it has one ("align/2 (sampleC)"), as in Fleur's CLI log lines.
+func (t *Task) Name() string {
+	if t.Tag == "" {
+		return t.Label
+	}
+	return t.Label + " (" + t.Tag + ")"
 }
 
 func (s *State) task(wd string) *Task {
@@ -159,6 +169,9 @@ func (s *State) Apply(ev fleur.Event) {
 	case "task-start":
 		t := s.task(str(d, "workdir"))
 		t.Label, t.Status, t.Start = str(d, "step"), "submitted", ev.T
+		if tag := str(d, "tag"); tag != "" {
+			t.Tag = tag
+		}
 		if a, ok := num(d, "attempt"); ok {
 			t.Attempt = int(a)
 		}
@@ -201,6 +214,9 @@ func (s *State) Apply(ev fleur.Event) {
 	case "task-cached":
 		t := s.task(str(d, "workdir"))
 		t.Label, t.Status, t.Start, t.End = str(d, "step"), "cached", ev.T, ev.T
+		if tag := str(d, "tag"); tag != "" {
+			t.Tag = tag
+		}
 		s.Cached++
 	case "task-retry":
 		s.task(str(d, "workdir")).Status = "retried"

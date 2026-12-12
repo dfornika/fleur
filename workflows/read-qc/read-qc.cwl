@@ -16,6 +16,9 @@ doc: |
   every scalar kind (float, int, enum, optional string) for command-line
   flags.
 
+$namespaces:
+  fleur: https://github.com/dfornika/fleur#
+
 requirements:
   ScatterFeatureRequirement: {}
 
@@ -72,6 +75,9 @@ steps:
     run: fastq-stats.cwl
     label: "Read statistics, one task per sample"
     scatter: sample
+    # Fleur extension (ignored by other runners): name each task after its
+    # sample in logs, the TUI and `api/task` lookups ("stats/2 (sampleC)")
+    fleur:tag: $(inputs.sample.id)
     in:
       sample: samples
     out: [stats]

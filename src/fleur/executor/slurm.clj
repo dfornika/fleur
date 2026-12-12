@@ -231,7 +231,7 @@
    `:executor-opts` (step settings) on top (clusterOptions are appended)."
   [cfg task]
   (let [o (:executor-opts task)]
-    {:job-name (wd/slurm-job-name (:jobNamePrefix cfg) (:run-name cfg) (:label task))
+    {:job-name (wd/slurm-job-name (:jobNamePrefix cfg) (:run-name cfg) (:label task) (:tag task))
      :partition (or (:partition o) (:partition cfg))
      :account (or (:account o) (:account cfg))
      :qos (or (:qos o) (:qos cfg))
@@ -336,7 +336,7 @@
                              (catch Exception _ nil))
                         (log/task-submitted! {:step (:label task) :job-id job-id :workdir dir
                                               :task-id id})
-                        (log/task-state! {:step (:label task) :job-id job-id :state :pending
+                        (log/task-state! {:step (:label task) :tag (:tag task) :job-id job-id :state :pending
                                           :workdir dir})
                         ;; cancelled while sbatch was running
                         (when (get-in @state [:jobs id :cancelled?])
@@ -390,7 +390,7 @@
                        (when (not= s status)
                          (swap! state update-in [:jobs id] merge
                                 (cond-> {:status s} (= s :running) (assoc :start-ms t)))
-                         (log/task-state! {:step (:label task) :job-id job-id :state s :workdir dir}))
+                         (log/task-state! {:step (:label task) :tag (:tag task) :job-id job-id :state s :workdir dir}))
                        acc)
 
                      ;; squeue unavailable: decide only on .exitcode, and only once

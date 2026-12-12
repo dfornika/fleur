@@ -67,6 +67,14 @@ The codebase is organized into these namespaces:
   codes, cache mode and `fleur.cache/format-version`, with the task's own
   work-dir path normalized away. A cache hit removes the freshly built
   (never-run) dir and returns the recorded outputs; every success is recorded.
+  Tasks carry a `:tag` (`docs/tags.md`, Nextflow's `tag`): config
+  `steps.<glob>.tag` > the enclosing step's `fleur:tag` (evaluated per job
+  in `fleur.workflow`, passed down as `:fleur/tag` opts, inherited by
+  sub-workflow tasks) > the tool's `fleur:tag`. Display/lookup only: in
+  task events, log lines (`fleur.log/task-name`), SLURM job names and
+  `fleur.config/step-candidates` (`tag`, `step:tag`); stripped from the
+  cache key. cwljava extension fields in the `fleur:` namespace become
+  `:fleur/<name>` keys (`fleur.preprocess`).
 - `fleur.cache`: task caching for `--resume`. `record!` writes a successful
   task's bound outputs + output-file identities (size/mtime) to `.outputs.edn`
   and indexes it in the run's cache index
