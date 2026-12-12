@@ -369,7 +369,11 @@ as the TUI does, task counts, SLURM job counts, elapsed) and one row per step
 laid out like the TUI's Steps pane (`step-rows`: a step of a scattered
 sub-workflow is one row counting its runs, with aligned progress, elapsed,
 running/waiting/failed/skipped/cancelled counts and the latest in-flight
-task's tag, Nextflow-style). Rows beyond the terminal height collapse
+task's tag, Nextflow-style). Columns don't jump: within a run their widths
+only grow (`:widths`), the name column is sized from every step of the
+started workflows (`workflow-start` carries `:steps`), the progress and
+running/waiting columns are reserved, and the rare failed/skipped/cancelled
+counts come after the tag. Rows beyond the terminal height collapse
 (finished steps into one line, then `… n more`); lines are cut to its width.
 Only the run's first line, warnings, task failures and the summary print
 above it; retries and image pulls are counted/logged only. When the run

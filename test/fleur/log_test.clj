@@ -100,10 +100,15 @@
       (testing "the live block: header, aligned rows"
         (is (= (str "⠋ r · steps 1/3 · 1 waiting, 1 done · 3.0s\n"
                     "  ✓ ref          1.0s\n"
-                    "  ◌ per     0/3  2.0s               s2\n"
-                    "  ◌ per/qc  1/3  2.0s   1 waiting   s2")
+                    "  ◌ per     0/3  2.0s                          s2\n"
+                    "  ◌ per/qc  1/3  2.0s              1 waiting   s2")
                (log/render-live st 3000 {:tick-ms 0}))
-            "tags line up, also on rows without counts"))
+            "tags line up, also on rows without counts; running/waiting reserved")
+        (let [w (atom {:key 12 :slots {:waiting 11}})]
+          (is (= "  ◌ per/qc        1/3  2.0s              1 waiting     s2"
+                 (-> (log/render-live st 3000 {:widths w}) str/split-lines last))
+              "across redraws columns never narrow")
+          (is (= 12 (:key @w)))))
       (testing "too many rows for the terminal: finished steps collapse, then the rest is cut"
         (is (= (str "⠋ r · steps 1/3 · 1 waiting, 1 done · 3.0s\n"
                     "  ✓ 1 finished step\n"

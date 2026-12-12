@@ -27,7 +27,7 @@
                 :outputs}                ; the output object, on success
       :counts  {:steps-total :steps-done :tasks-executed :tasks-cached
                 :tasks-failed :retries}
-      :workflows {\"<path>\" {:path [..] :name :n-steps :start :end :msecs}}
+      :workflows {\"<path>\" {:path [..] :name :n-steps :steps :start :end :msecs}}
       :steps   {\"<path>\" {:path [..] :name :class :start :end :msecs :n-tasks
                           :status (:running|:done|:skipped|:cancelled)
                           :scatter {:n :done :method}}}
@@ -143,8 +143,9 @@
       "workflow-start"
       (let [k (path-key (:path d))]
         (-> state
-            (assoc-in [:workflows k] {:path (path-vec (:path d)) :name (:name d)
-                                      :n-steps (:n-steps d) :start t})
+            (assoc-in [:workflows k] (cond-> {:path (path-vec (:path d)) :name (:name d)
+                                              :n-steps (:n-steps d) :start t}
+                                       (:steps d) (assoc :steps (vec (:steps d)))))
             (update-in [:counts :steps-total] + (or (:n-steps d) 0))))
 
       "workflow-done"

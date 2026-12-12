@@ -184,6 +184,8 @@
   (if (> (count s) w) (str (subs s 0 (max 0 (dec w))) "…") s))
 
 (def ^:private count-slots [:running :waiting :failed :skipped :cancelled])
+(def ^:private lead-slots  [:running :waiting])            ; before the tag
+(def ^:private trail-slots [:failed :skipped :cancelled])  ; rare: after it
 
 (defn render-live
   "Render the live block for run state `state` at `now` (epoch millis): a
@@ -191,10 +193,12 @@
    (`● per_sample/qc   31/40   2m05s   8 running   23 waiting   sample042`).
    Options: `:cols`/`:lines` the terminal size (rows beyond it collapse:
    finished steps into one line, then a `… n more` line; lines are cut to the
-   width), `:color?` ANSI colours, `:final?` the run has ended (no spinner).
+   width), `:color?` ANSI colours, `:final?` the run has ended (no spinner),
+   `:widths` an atom of column widths that only grow, kept across the
+   redraws of one run so columns don't jump as counts come and go.
    Returns a string with no trailing newline, or nil before the run starts."
   ([state now] (render-live state now {}))
-  ([state now {:keys [cols lines color? final?] :or {cols 120 lines 40}}]
+  ([state now {:keys [cols lines color? final? widths] :or {cols 120 lines 40}}]
    (when (or (seq (:steps state)) (seq (:tasks state)) (get-in state [:run :start]))
      (let [run-start (or (get-in state [:run :start]) (get-in state [:workflows "" :start]) now)
            run-end (or (get-in state [:run :end]) (get-in state [:workflows "" :end]))
@@ -247,26 +251,50 @@
            ;; a step cut off by the run's end stops at it
            span #(when (:start %) (fmt-span (- (or (:end %) (when final? run-end) now) (:start %))))
            cnt (fn [r k] (let [n (get r k 0)] (when (pos? n) (str n " " (name k)))))
-           key-w (reduce max 0 (map (comp count :key) steps-only))
-           prog-w (reduce max 0 (map (comp count str prog) steps-only))
-           span-w (reduce max 0 (map (comp count str span) steps-only))
-           slot-w (into {} (for [k count-slots]
-                             [k (reduce max 0 (map #(count (or (cnt % k) "")) steps-only))]))
+           ;; the running/waiting columns are reserved up front, wide enough
+           ;; for the largest step's task count, as is the progress column
+           digits (count (str (reduce max 0 (keep :total steps-only))))
+           reserve (fn [k] (if (and (#{:running :waiting} k) (not final?) (seq steps-only))
+                             (+ digits 1 (count (name k)))
+                             0))
+           ;; every step a started workflow will run (`:steps` of its
+           ;; workflow-start), so the name column is sized before they start
+           all-keys (for [[_ w] (:workflows state), s (:steps w)]
+                      (group-key (conj (vec (:path w)) s)))
+           fresh {:key (reduce max 0 (map count (concat all-keys (map :key steps-only))))
+                  :prog (reduce max (if (some :total steps-only) (inc (* 2 digits)) 0)
+                                (map (comp count str prog) steps-only))
+                  :span (reduce max 0 (map (comp count str span) steps-only))
+                  :tag (reduce max 0 (map (comp count str :tag) steps-only))
+                  :slots (into {} (for [k count-slots]
+                                    [k (reduce max (reserve k)
+                                               (map #(count (or (cnt % k) "")) steps-only))]))}
+           ;; across redraws a column never narrows
+           {key-w :key prog-w :prog span-w :span tag-w :tag slot-w :slots}
+           (if widths
+             (swap! widths #(merge-with (fn m [a b] (if (map? a) (merge-with m a b) (max a b)))
+                                        % fresh))
+             fresh)
            row (fn [r]
                  (cond
                    (:summary r) [(str "  " (icons :done) " " (:summary r)) :done]
                    (:more r) [(str "    " (:more r)) nil]
                    :else
-                   (let [slots (str/join "  " (for [k count-slots :when (pos? (slot-w k))]
-                                                (pad-r (or (cnt r k) "") (slot-w k))))]
+                   (let [slots (fn [ks] (let [ks (filter #(pos? (slot-w %)) ks)]
+                                          (when (seq ks)
+                                            (str "   " (str/join "  " (for [k ks]
+                                                                         (pad-r (or (cnt r k) "") (slot-w k))))))))]
+                     ;; every column keeps its width even when empty, so the
+                     ;; tags line up; the rare failed/skipped/cancelled counts
+                     ;; come after the tag, so their first appearance doesn't
+                     ;; move it
                      [(str/trimr
                        (str "  " (icons (:status r)) " " (pad-r (:key r) key-w)
                             (when (pos? prog-w) (str "  " (pad-l (or (prog r) "") prog-w)))
                             "  " (pad-l (or (span r) "") span-w)
-                            ;; the count columns keep their width even when empty,
-                            ;; so the tags line up
-                            (when (some pos? (vals slot-w)) (str "   " slots))
-                            (when (:tag r) (str "   " (:tag r)))))
+                            (slots lead-slots)
+                            (when (pos? tag-w) (str "   " (pad-r (or (:tag r) "") tag-w)))
+                            (slots trail-slots)))
                       (:status r)])))
            w (max 20 (dec cols))]
        (str/join "\n"
@@ -312,6 +340,8 @@
          lines (atom 0)
          sink (atom nil)
          final (atom false)
+         widths (atom {})   ; the run's column widths (render-live :widths)
+         opts (assoc opts :widths widths)
          timer (atom nil)
          redraw! (fn [state perm]   ; under lock
                    (let [now (System/currentTimeMillis)]
@@ -362,6 +392,7 @@
           (when-let [snk events/*sink*]
             (when-not (identical? snk @sink) ; a new run
               (reset! sink snk)
+              (reset! widths {})
               (reset! final false)))
           (start-timer!)
           (redraw! (some-> @sink :state deref)
