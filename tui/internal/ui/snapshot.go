@@ -17,6 +17,7 @@ type SnapshotOptions struct {
 	Open          bool      // unfold every task group
 	BySample      bool      // group tasks by sample
 	Query         string    // search
+	Tab           string    // detail pane tab ("" = by the task's status)
 	ConfirmCancel bool      // show the cancel prompt
 }
 
@@ -48,9 +49,14 @@ func Snapshot(run fleur.Run, st *state.State, o SnapshotOptions) string {
 			m.selKey = "t:" + wd
 		}
 	}
-	if t := m.selected(); t != nil {
-		if msg, ok := m.stderrTail(t.Workdir)().(stderrMsg); ok {
-			m.stderr, m.stderrFor = msg.text, msg.workdir
+	for i, tb := range tabs {
+		if tb.name == o.Tab {
+			m.tab = i
+		}
+	}
+	if cmd := m.loadDetail(); cmd != nil {
+		if msg, ok := cmd().(fileMsg); ok {
+			m.text, m.missing, m.textFor = msg.text, msg.missing, msg.key
 		}
 	}
 	if o.ConfirmCancel {

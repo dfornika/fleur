@@ -5,8 +5,6 @@ package ui
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -32,12 +30,14 @@ type Model struct {
 	bySample      bool            // group tasks by sample (scatter job) instead of step
 	query         string          // search: tasks whose name (label + tag) contains it
 	searching     bool            // typing the query
-	stderr        string          // tail of the selected task's stderr
-	stderrFor     string          // the work dir it belongs to
+	tab           int             // detail pane tab (index into tabs); -1 = by the task's status
+	text, missing string          // what the detail pane's tab read (or why not)
+	textFor       string          // the detailKey it belongs to
+	shownKey      string          // the detailKey last shown, to reset scroll on change
 	taskTop       int             // first task row shown
 	free          bool            // the wheel scrolled the task list away from the selection
 	stepTop       int             // first step shown
-	errBack       int             // stderr scrolled back this many lines from its end
+	scroll        int             // detail pane: lines scrolled (back from the end for logs)
 	width, height int
 	confirmCancel bool
 	disconnected  bool
@@ -53,7 +53,7 @@ func New(run fleur.Run, client *fleur.Client, st *state.State) Model {
 		st = state.New()
 	}
 	return Model{run: run, client: client, st: st, now: time.Now(), width: 100, height: 30,
-		open: map[string]bool{}}
+		open: map[string]bool{}, tab: -1}
 }
 
 // filters narrow the task list by status.
@@ -172,7 +172,6 @@ type (
 	eventMsg  fleur.Event
 	closedMsg struct{}
 	tickMsg   time.Time
-	stderrMsg struct{ workdir, text string }
 	statusMsg string
 )
 
@@ -188,31 +187,6 @@ func waitEvent(c *fleur.Client) tea.Cmd {
 
 func tick() tea.Cmd {
 	return tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
-}
-
-// stderrTail reads the last 4 KiB of a task's stderr: through the socket
-// for a live run, from disk for a replay.
-func (m Model) stderrTail(workdir string) tea.Cmd {
-	c := m.client
-	live := c != nil && !m.disconnected
-	return func() tea.Msg {
-		path := filepath.Join(workdir, ".command.err")
-		if live {
-			r, err := c.Read(path, -4096, 4096)
-			if err != nil {
-				return stderrMsg{workdir, ""}
-			}
-			return stderrMsg{workdir, r.Data}
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return stderrMsg{workdir, ""}
-		}
-		if len(b) > 4096 {
-			b = b[len(b)-4096:]
-		}
-		return stderrMsg{workdir, string(b)}
-	}
 }
 
 // Init starts the event stream (live) and the clock.
@@ -252,6 +226,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
 	nm := next.(Model)
 	nm.taskTop, _ = nm.window(nm.rows(), nm.layout().taskRows) // keep the view where it is
+	if k := nm.detailKey(); k != nm.shownKey {                 // another task or tab: from the top (or end), and read it
+		nm.shownKey, nm.scroll = k, 0
+		cmd = tea.Batch(cmd, nm.loadDetail())
+	}
 	return nm, cmd
 }
 
@@ -291,10 +269,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			m.selKey, m.selIdx = "", 0 // the list changed: start at its top
-			if t := m.selected(); t != nil {
-				return m, m.stderrTail(t.Workdir)
-			}
-			return m, nil
+			return m, m.loadDetail()
 		}
 		m.free = false // keys move the selection: the list follows it
 		rows := m.rows()
@@ -346,6 +321,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.selKey, m.selIdx = "", 0
 		case "/":
 			m.searching = true
+		case "1", "2", "3", "4", "5", "6":
+			m.tab = int(key[0] - '1')
 		case "esc":
 			m.query = ""
 		case "c":
@@ -355,15 +332,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if t := m.selected(); t != nil {
-			return m, m.stderrTail(t.Workdir)
-		}
+		return m, m.loadDetail()
 	case tea.MouseClickMsg:
 		if mm := msg.Mouse(); mm.Button == tea.MouseLeft && !m.confirmCancel {
 			m.click(mm.X, mm.Y)
-			if t := m.selected(); t != nil {
-				return m, m.stderrTail(t.Workdir)
-			}
+			return m, m.loadDetail()
 		}
 	case tea.MouseWheelMsg:
 		switch mm := msg.Mouse(); mm.Button {
@@ -383,15 +356,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		m.now = time.Time(msg)
 		cmds := []tea.Cmd{tick()}
-		if t := m.selected(); t != nil {
-			cmds = append(cmds, m.stderrTail(t.Workdir))
-		}
+		cmds = append(cmds, m.loadDetail())
 		return m, tea.Batch(cmds...)
-	case stderrMsg:
-		if msg.workdir != m.stderrFor {
-			m.errBack = 0 // another task: start at its end
-		}
-		m.stderr, m.stderrFor = msg.text, msg.workdir
+	case fileMsg:
+		m.text, m.missing, m.textFor = msg.text, msg.missing, msg.key
 	case statusMsg:
 		m.status = string(msg)
 	}
@@ -872,13 +840,13 @@ func (m *Model) setBySample(on bool) {
 // size (and the workflow's step count), never on what they show, so the
 // screen does not jump as tasks come and go; each pane scrolls instead.
 type layout struct {
-	w, inner int
-	stepRows int // steps shown
-	stepsTop int // screen line of the steps pane's top border
-	tasksTop int // ... of the tasks pane
-	taskRows int // lines for the list (column header + rows)
-	errTop   int // ... of the stderr pane
-	errRows  int // stderr lines shown
+	w, inner   int
+	stepRows   int // steps shown
+	stepsTop   int // screen line of the steps pane's top border
+	tasksTop   int // ... of the tasks pane
+	taskRows   int // lines for the list (column header + rows)
+	detailTop  int // ... of the stderr pane
+	detailRows int // stderr lines shown
 }
 
 const headerH = 3 // run name, counts, error
@@ -893,9 +861,9 @@ func (m Model) layout() layout {
 	rest := avail - 1 - l.stepRows // the steps pane: title + rows
 	tasksBody := rest * 2 / 3
 	l.taskRows = max(2, tasksBody-2) // title, toolbar
-	l.errRows = max(1, rest-tasksBody-1)
+	l.detailRows = max(1, rest-tasksBody-1)
 	l.tasksTop = l.stepsTop + l.stepRows + 3
-	l.errTop = l.tasksTop + l.taskRows + 4
+	l.detailTop = l.tasksTop + l.taskRows + 4
 	return l
 }
 
@@ -1043,7 +1011,7 @@ func (m *Model) click(x, y int) {
 		if k := start + y - l.stepsTop - 2; k >= start && k < end {
 			m.showStep(gs[k].Key)
 		}
-	case y < l.errTop:
+	case y < l.detailTop:
 		line := y - l.tasksTop - 1
 		var hits []hit
 		switch line {
@@ -1068,6 +1036,16 @@ func (m *Model) click(x, y int) {
 		if r := rows[start+i]; r.t == nil { // a group header: fold or unfold
 			m.open[r.g.Key] = !m.isOpen(r.g)
 		}
+	default: // the detail pane: its tabs
+		if y == l.detailTop+1 {
+			_, hits := m.tabBar(m.selected())
+			for _, h := range hits {
+				if col >= h.x0 && col < h.x1 {
+					h.act(m)
+					return
+				}
+			}
+		}
 	}
 }
 
@@ -1079,12 +1057,15 @@ func (m *Model) wheel(y, d int) {
 	case y < l.tasksTop:
 		n := len(m.st.StepGroups())
 		m.stepTop = max(0, min(m.stepTop+d, n-l.stepRows))
-	case y < l.errTop:
+	case y < l.detailTop:
 		rows := m.rows()
 		start, _ := m.window(rows, l.taskRows)
 		m.taskTop, m.free = start+d, true
 	default:
-		m.errBack = max(0, m.errBack-d)
+		if t := m.selected(); t != nil && tabs[m.curTab(t)].tail {
+			d = -d // logs scroll back from their end
+		}
+		m.scroll = max(0, m.scroll+d)
 	}
 }
 
@@ -1180,34 +1161,6 @@ func (m Model) rowView(r row, c cols, gc groupCols, width int, sel bool) string 
 	return line
 }
 
-func (m Model) stderrPane(width, rows int) string {
-	t := m.selected()
-	if t == nil {
-		return head.Render("stderr")
-	}
-	text := ""
-	if m.stderrFor == t.Workdir {
-		text = m.stderr
-	}
-	text = strings.ReplaceAll(strings.TrimRight(text, "\n"), "\t", "    ")
-	lines := strings.Split(text, "\n")
-	end := max(0, len(lines)-min(m.errBack, max(0, len(lines)-rows)))
-	start := max(0, end-rows)
-	shown := lines[start:end]
-	for i, l := range shown {
-		shown[i] = trunc(l, width)
-	}
-	body := strings.Join(shown, "\n")
-	if strings.TrimSpace(body) == "" {
-		body = dim.Render("(empty)")
-	}
-	note := ""
-	if start > 0 || end < len(lines) {
-		note = dim.Render(fmt.Sprintf("   lines %d–%d of %d · scroll", start+1, end, len(lines)))
-	}
-	return head.Render("stderr · "+t.Name()) + note + "  " + dim.Render(t.Workdir) + "\n" + body
-}
-
 // View renders the screen.
 func (m Model) View() tea.View {
 	l := m.layout()
@@ -1215,8 +1168,8 @@ func (m Model) View() tea.View {
 	header := fit(m.header(), headerH, w)
 	steps := box.Width(w).Render(fit(m.steps(inner, l.stepRows), 1+l.stepRows, inner))
 	tasks := box.Width(w).Render(fit(m.tasks(inner, l.taskRows), 2+l.taskRows, inner))
-	stderr := box.Width(w).Render(fit(m.stderrPane(inner, l.errRows), 1+l.errRows, inner))
-	help := "click to select/fold · scroll · ↑/↓ · enter fold · / search · f show · t by step/sample"
+	detail := box.Width(w).Render(fit(m.detailPane(inner, l.detailRows), 1+l.detailRows, inner))
+	help := "click to select/fold · scroll · ↑/↓ · enter fold · / search · f show · t group · 1-6 tab"
 	if (m.client != nil && !m.disconnected || m.modeLabel == "live") && m.st.Run.Status == "running" {
 		help += " · c cancel run"
 	}
@@ -1228,7 +1181,7 @@ func (m Model) View() tea.View {
 	if m.status != "" {
 		footer = bold.Render(m.status) + "  " + footer
 	}
-	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, header, steps, tasks, stderr, truncANSI(footer, w)))
+	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, header, steps, tasks, detail, truncANSI(footer, w)))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = "fleur · " + m.run.Name

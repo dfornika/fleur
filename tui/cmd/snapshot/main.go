@@ -2,12 +2,12 @@
 // page (ANSI colours as CSS), for docs and screenshots:
 //
 //	go run ./cmd/snapshot -o frames.html \
-//	  'Title|path/to/events.jsonl|UPTO_SEQ|TASK_LABEL|MODE|confirm|FILTER|open|sample|QUERY'
+//	  'Title|path/to/events.jsonl|UPTO_SEQ|TASK_LABEL|MODE|confirm|FILTER|open|sample|QUERY|TAB'
 //
 // UPTO_SEQ 0 = all events; MODE is the header label (live/replay);
 // "confirm" shows the cancel prompt; FILTER is a task filter (all, active,
 // failed, done); "open" unfolds every task group; "sample" groups tasks by
-// sample; QUERY is a search.
+// sample; QUERY is a search; TAB a detail pane tab (optional).
 package main
 
 import (
@@ -138,7 +138,7 @@ pre{background:#1d1f21;padding:12px;border-radius:8px;overflow-x:auto;font:12px/
 <p style="font-size:13px;opacity:.7">Each frame is the TUI's own View() for a recorded run, at the stated point in its event stream.</p>`)
 	for _, spec := range flag.Args() {
 		f := strings.Split(spec, "|")
-		for len(f) < 10 {
+		for len(f) < 11 {
 			f = append(f, "")
 		}
 		evs, err := fleur.ReadEvents(f[1])
@@ -154,7 +154,7 @@ pre{background:#1d1f21;padding:12px;border-radius:8px;overflow-x:auto;font:12px/
 		frame := ui.Snapshot(fleur.Run{Name: st.Run.Name}, st, ui.SnapshotOptions{
 			Width: *width, Height: *height, Now: time.UnixMilli(st.Updated + 400),
 			Mode: f[4], Select: f[3], ConfirmCancel: f[5] == "confirm",
-			Filter: f[6], Open: f[7] == "open", BySample: f[8] == "sample", Query: f[9]})
+			Filter: f[6], Open: f[7] == "open", BySample: f[8] == "sample", Query: f[9], Tab: f[10]})
 		page.WriteString("<h2>" + html.EscapeString(f[0]) + "</h2><pre>" + toHTML(frame) + "</pre>\n")
 	}
 	if err := os.WriteFile(*out, []byte(page.String()), 0o644); err != nil {

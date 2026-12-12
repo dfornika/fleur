@@ -33,6 +33,19 @@ type Usage struct {
 	MaxRSSKiB                   int64
 }
 
+// File is one of a task's input or output files (fleur.task/file-manifest).
+type File struct {
+	Param, Class, Path, Checksum string
+	Size                         int64
+}
+
+// Resources are what a task asked for (cores, RAM in MiB, time limit in s).
+type Resources struct {
+	Cores     float64
+	RAM       int64
+	TimeLimit int64
+}
+
 // Task is one tool invocation (keyed by its work directory).
 type Task struct {
 	Workdir, Label, Status, JobID, Reason string
@@ -41,6 +54,26 @@ type Task struct {
 	Exit                                  *int
 	Start, End                            int64
 	Usage                                 *Usage
+	Resources                             *Resources
+	Inputs, Outputs                       []File
+	TimedOut                              bool
+	MaxAttempts                           int // known once the task was retried
+}
+
+// files reads a task event's file manifest.
+func files(v any) []File {
+	vs, _ := v.([]any)
+	var out []File
+	for _, x := range vs {
+		d, ok := x.(map[string]any)
+		if !ok {
+			continue
+		}
+		size, _ := num(d, "size")
+		out = append(out, File{Param: str(d, "param"), Class: str(d, "class"), Path: str(d, "path"),
+			Checksum: str(d, "checksum"), Size: int64(size)})
+	}
+	return out
 }
 
 // State is a run's state after `Seq` events.
@@ -180,6 +213,16 @@ func (s *State) Apply(ev fleur.Event) {
 		if a, ok := num(d, "attempt"); ok {
 			t.Attempt = int(a)
 		}
+		if r, ok := d["resources"].(map[string]any); ok {
+			t.Resources = &Resources{}
+			t.Resources.Cores, _ = num(r, "cores")
+			ram, _ := num(r, "ram")
+			tl, _ := num(r, "time-limit")
+			t.Resources.RAM, t.Resources.TimeLimit = int64(ram), int64(tl)
+		}
+		t.Inputs = files(d["inputs"])
+	case "task-outputs":
+		s.task(str(d, "workdir")).Outputs = files(d["outputs"])
 	case "task-submitted":
 		t := s.task(str(d, "workdir"))
 		t.JobID, t.Status = str(d, "job-id"), "queued"
@@ -230,11 +273,28 @@ func (s *State) Apply(ev fleur.Event) {
 		}
 		s.Cached++
 	case "task-retry":
-		s.task(str(d, "workdir")).Status = "retried"
+		t := s.task(str(d, "workdir"))
+		t.Status = "retried"
+		if r := str(d, "reason"); r != "" {
+			t.Reason = r
+		}
+		if n, ok := num(d, "max-attempts"); ok {
+			t.MaxAttempts = int(n)
+		}
+		if e, ok := num(d, "exit"); ok && t.Exit == nil {
+			x := int(e)
+			t.Exit = &x
+		}
 		s.Retries++
 	case "tool-failed":
 		t := s.task(str(d, "workdir"))
 		t.Status = "failed"
+		if r := str(d, "reason"); r != "" {
+			t.Reason = r
+		}
+		if to, _ := d["timed-out?"].(bool); to {
+			t.TimedOut = true
+		}
 		s.Failed++
 	}
 }
