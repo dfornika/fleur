@@ -219,6 +219,18 @@
   ^File [workdir run-id]
   (io/file (run-dir workdir run-id) "inputs.json"))
 
+(defn outputs-file
+  "`runs/<run-id>/outputs.json`: the output object of a run that succeeded,
+   as the CLI wrote it."
+  ^File [workdir run-id]
+  (io/file (run-dir workdir run-id) "outputs.json"))
+
+(defn write-outputs!
+  "Record the output object (rendered JSON text `json`) of run `run-id` as
+   `outputs.json`, so it survives later runs overwriting the CLI's file."
+  [workdir run-id json]
+  (write-atomic! (outputs-file workdir run-id) json))
+
 (defn write-inputs!
   "Record the input object of run `run-id` as `inputs.json` (File paths made
    absolute against `base`), so a run started from flags or a samplesheet can

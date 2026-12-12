@@ -26,6 +26,20 @@ if [[ -z "${jar:-}" || ! -f "$jar" ]]; then
   exit 1
 fi
 
+# The live progress display is the default when stderr is a terminal: tell
+# the JVM (which cannot cheaply check) and pass the terminal's size.
+# The output object goes to stdout when that is redirected or piped (the
+# cwl-runner convention), but to outputs.json when it is a terminal.
+if [[ -t 1 ]]; then
+  export FLEUR_STDOUT_TTY=1
+fi
+if [[ -t 2 ]]; then
+  export FLEUR_TTY=1
+  if size="$(stty size <&2 2>/dev/null)" && [[ -n "$size" ]]; then
+    export FLEUR_LINES="${size%% *}" FLEUR_COLUMNS="${size##* }"
+  fi
+fi
+
 # Startup: an application class-data-sharing (AppCDS) archive next to the jar
 # cuts JVM + Clojure startup by ~40%. JDK 19+ creates it on the first run and
 # regenerates it when the jar changes; older JDKs ignore the options.

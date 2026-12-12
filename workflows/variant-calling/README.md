@@ -43,7 +43,8 @@ cwl-runner workflows/variant-calling/variant-calling.cwl \
            workflows/variant-calling/variant-calling-job.yml
 ```
 
-The final `variants` (VCF) output is printed to stdout as a JSON File object.
+The final `variants` (VCF) output is reported as a JSON File object: on
+stdout when it is redirected (`> out.json`), else in `outputs.json`.
 
 ## Requirements
 

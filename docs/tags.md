@@ -58,9 +58,9 @@ A config `tag` wins over the step's tag, which wins over the tool's.
 
 - **CLI log lines:** cached, failed and retried tasks; with `-v`, task
   start/finish, stderr; failure messages.
-- **Live progress (`--progress`):** each running step lists the tags of its
-  tasks in flight, including those of a scattered sub-workflow:
-  `⠧   stats   tasks 1/4   sampleD, sampleB, sampleC +1   1/2 steps   0:01`.
+- **Live progress (the default on a terminal):** each running step names the
+  tag of its latest task in flight, including those of a scattered
+  sub-workflow: `● per_sample/call  11/100  4m05s   8 running  3 waiting   sample042 chr2`.
 - **Event log and control protocol:** the `tag` field of the `task-start`,
   `task-done`, `task-cached`, `task-outputs`, `task-retry`, `task-running`,
   `task-state` and

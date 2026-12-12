@@ -91,8 +91,9 @@ running while the jobs run), or submit Fleur itself as a long, small job:
 cwl-runner -p hpc --outdir results/ workflow.cwl job.yml > outputs.json
 ```
 
-stderr shows progress, with each step and a final summary. `--progress` gives
-a live view with the counts of pending/running SLURM jobs. stdout gets the
+stderr shows progress: on a terminal, a live view of the steps with the
+counts of pending/running SLURM jobs; otherwise (or with `--no-progress`)
+one line per event, and a final summary. stdout gets the
 output object as JSON. Final outputs are copied (hard-linked where possible)
 into `--outdir`.
 
