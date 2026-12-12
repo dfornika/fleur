@@ -618,16 +618,34 @@ func (m Model) steps(width, rows int) string {
 	return t + "\n" + strings.Join(lines[start:end], "\n")
 }
 
-// chainView renders a sample's steps: "✓ qc  – trim  ● align  ◌ call 1/3  · merge".
-func chainView(chain []state.StepCell, plain bool) string {
-	icons := map[string]string{"pending": "·", "done": "✓", "skipped": "–", "running": "●",
-		"waiting": "◌", "failed": "✗", "cancelled": "⊘"}
-	var parts []string
+var chainIcons = map[string]string{"pending": "·", "done": "✓", "skipped": "–", "running": "●",
+	"waiting": "◌", "failed": "✗", "cancelled": "⊘"}
+
+// cellText is one step of a sample's chain: "✓ qc", "◌ call 1/3".
+func cellText(c state.StepCell) string {
+	p := chainIcons[c.Status] + " " + c.Name
+	if c.ScatterN > 0 && c.Status != "done" {
+		p += fmt.Sprintf(" %d/%d", c.Done, c.ScatterN)
+	}
+	return p
+}
+
+// chainView renders a sample's steps: "✓ qc  – trim  ● align  ◌ call 1/3  · merge",
+// each step in its column of `cols` (a step the sample lacks leaves its
+// column blank), so the steps line up from sample to sample.
+func chainView(chain []state.StepCell, cols []slot, plain bool) string {
+	byName := map[string]state.StepCell{}
 	for _, c := range chain {
-		p := icons[c.Status] + " " + c.Name
-		if c.ScatterN > 0 && c.Status != "done" {
-			p += fmt.Sprintf(" %d/%d", c.Done, c.ScatterN)
+		byName[c.Name] = c
+	}
+	var parts []string
+	for _, col := range cols {
+		c, ok := byName[col.status]
+		if !ok {
+			parts = append(parts, strings.Repeat(" ", col.w))
+			continue
 		}
+		p := padR(cellText(c), col.w)
 		switch {
 		case plain:
 		case c.Status == "pending":
@@ -637,7 +655,7 @@ func chainView(chain []state.StepCell, plain bool) string {
 		}
 		parts = append(parts, p)
 	}
-	return strings.Join(parts, "  ")
+	return strings.TrimRight(strings.Join(parts, "  "), " ")
 }
 
 // truncANSI cuts styled text to n visible cells.
@@ -657,6 +675,7 @@ var summaryStatuses = []string{"failed", "running", "submitted", "queued", "retr
 type groupCols struct {
 	name  int
 	slots []slot
+	steps []slot // by sample: one column per step (slot.status = step name)
 }
 
 type slot struct {
@@ -667,8 +686,18 @@ type slot struct {
 func groupColumns(rows []row) groupCols {
 	var gc groupCols
 	widths := map[string]int{}
+	stepW := map[string]int{}
 	for _, r := range rows {
-		if r.t != nil || r.g.Chain != nil || !r.g.Fold() {
+		if r.t == nil && r.g.Chain != nil {
+			for _, c := range r.g.Chain {
+				if _, seen := stepW[c.Name]; !seen {
+					gc.steps = append(gc.steps, slot{c.Name, 0})
+				}
+				stepW[c.Name] = max(stepW[c.Name], lipgloss.Width(cellText(c)))
+			}
+			continue
+		}
+		if r.t != nil || !r.g.Fold() {
 			continue
 		}
 		gc.name = max(gc.name, lipgloss.Width(r.g.Name))
@@ -677,6 +706,9 @@ func groupColumns(rows []row) groupCols {
 				widths[st] = max(widths[st], lipgloss.Width(fmt.Sprintf("%s %d", statusIcon[st], n)))
 			}
 		}
+	}
+	for i := range gc.steps {
+		gc.steps[i].w = stepW[gc.steps[i].status]
 	}
 	for _, st := range summaryStatuses {
 		if w := widths[st]; w > 0 {
@@ -1127,7 +1159,7 @@ func (m Model) rowView(r row, c cols, gc groupCols, width int, sel bool) string 
 		if !sel {
 			name = bold.Render(name)
 		}
-		line = icon + " " + padR(name, nameW) + " " + padR(chainView(g.Chain, sel), chainW) +
+		line = icon + " " + padR(name, nameW) + " " + padR(chainView(g.Chain, gc.steps, sel), chainW) +
 			" " + padL(span, timeW) + " " + padL(cpu, cpuW) + " " + padL(mem, memW)
 	} else {
 		// names padded to the longest so the counts align (names win over counts when narrow)

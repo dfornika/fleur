@@ -265,3 +265,16 @@ func TestFixedLayoutAndScrolling(t *testing.T) {
 		t.Error("the panes keep their size when the list shrinks")
 	}
 }
+
+func TestChainColumns(t *testing.T) {
+	a := &state.TaskGroup{Key: "s/0", Name: "a", Chain: []state.StepCell{
+		{Name: "align", Status: "done"}, {Name: "call", Status: "done"}, {Name: "merge", Status: "pending"}}}
+	b := &state.TaskGroup{Key: "s/1", Name: "b", Chain: []state.StepCell{
+		{Name: "align", Status: "done"}, {Name: "call", Status: "waiting", Done: 0, ScatterN: 3}, {Name: "merge", Status: "pending"}}}
+	gc := groupColumns([]row{{g: a}, {g: b}})
+	va := ansiRe.ReplaceAllString(chainView(a.Chain, gc.steps, true), "")
+	vb := ansiRe.ReplaceAllString(chainView(b.Chain, gc.steps, true), "")
+	if strings.Index(va, "merge") != strings.Index(vb, "merge") || !strings.Contains(vb, "call 0/3") {
+		t.Errorf("steps not aligned:\n%s\n%s", va, vb)
+	}
+}
