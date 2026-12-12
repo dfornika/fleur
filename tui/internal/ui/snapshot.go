@@ -60,7 +60,7 @@ func Snapshot(run fleur.Run, st *state.State, o SnapshotOptions) string {
 		}
 	}
 	if o.ConfirmCancel {
-		m.confirmCancel, m.status = true, "cancel this run? (y/n)"
+		m.confirm, m.status = "cancel", "cancel this run? (y/n)"
 	}
 	return m.View().Content
 }

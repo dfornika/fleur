@@ -5,6 +5,7 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -40,7 +41,9 @@ type Model struct {
 	scroll        int             // detail pane: lines scrolled (back from the end for logs)
 	back          []string        // selections before following links (detail pane), for back
 	width, height int
-	confirmCancel bool
+	confirm       string // "cancel" or "rerun": waiting for y/n
+	rerunFrom     string // the step glob to rerun from ("" = just resume)
+	rerunning     bool   // a rerun is starting
 	disconnected  bool
 	status        string // a transient message for the footer
 	now           time.Time
@@ -170,19 +173,70 @@ func groupHead(rows []row, g *state.TaskGroup) int {
 }
 
 type (
-	eventMsg  fleur.Event
-	closedMsg struct{}
+	// an event from client c (dropped once the TUI switched to another run)
+	eventMsg struct {
+		ev fleur.Event
+		c  *fleur.Client
+	}
+	closedMsg struct{ c *fleur.Client }
 	tickMsg   time.Time
 	statusMsg string
+	// the rerun started: show it (live through client, or replayed st)
+	switchMsg struct {
+		run    fleur.Run
+		client *fleur.Client
+		st     *state.State
+	}
+	rerunFailedMsg string
 )
 
 func waitEvent(c *fleur.Client) tea.Cmd {
 	return func() tea.Msg {
 		ev, ok := <-c.Events()
 		if !ok {
-			return closedMsg{}
+			return closedMsg{c}
 		}
-		return eventMsg(ev)
+		return eventMsg{ev, c}
+	}
+}
+
+// canRerun: the run has ended and `cwl-runner --rerun` can repeat it.
+func (m Model) canRerun() bool {
+	s := m.st.Run.Status
+	return (s == "succeeded" || s == "failed" || s == "cancelled") &&
+		m.st.Run.Rerunnable && m.st.Run.Cwd != "" && !m.rerunning
+}
+
+// workdir is the run's work directory (absolute).
+func (m Model) workdir() string {
+	w := filepath.Dir(filepath.Dir(filepath.Dir(m.run.Dir))) // <workdir>/.fleur/runs/<id>
+	if a, err := filepath.Abs(w); err == nil {
+		return a
+	}
+	return w
+}
+
+// rerun starts `cwl-runner --rerun` for this run and, once the new run is
+// up, switches to it.
+func (m Model) rerun() tea.Cmd {
+	run, workdir, cwd, from := m.run, m.workdir(), m.st.Run.Cwd, m.rerunFrom
+	return func() tea.Msg {
+		logPath, done, err := fleur.Rerun(workdir, run, cwd, from)
+		if err != nil {
+			return rerunFailedMsg("rerun failed: " + err.Error())
+		}
+		nr, err := fleur.WaitForRerun(workdir, run.ID, logPath, done, 2*time.Minute)
+		if err != nil {
+			return rerunFailedMsg(err.Error())
+		}
+		if c, err := fleur.Connect(nr, "fleur-tui"); err == nil {
+			return switchMsg{run: nr, client: c}
+		}
+		evs, err := fleur.ReadEvents(nr.EventsFile()) // it finished already
+		if err != nil {
+			return rerunFailedMsg("cannot read the rerun's events: " + err.Error())
+		}
+		return switchMsg{run: nr, st: state.Fold(evs)}
 	}
 }
 
@@ -240,9 +294,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 	case tea.KeyPressMsg:
 		key := msg.String()
-		if m.confirmCancel {
-			m.confirmCancel = false
-			if key == "y" && m.client != nil {
+		if m.confirm != "" {
+			what := m.confirm
+			m.confirm = ""
+			switch {
+			case key == "y" && what == "cancel" && m.client != nil:
 				c := m.client
 				return m, func() tea.Msg {
 					if err := c.Cancel(); err != nil {
@@ -250,6 +306,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 					return statusMsg("cancelling…")
 				}
+			case key == "y" && what == "rerun" && m.canRerun():
+				m.rerunning = true
+				m.status = "starting the rerun…"
+				return m, m.rerun()
 			}
 			m.status = ""
 			return m, nil
@@ -330,14 +390,27 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.query = ""
 		case "c":
 			if m.client != nil && !m.disconnected && m.st.Run.Status == "running" {
-				m.confirmCancel = true
+				m.confirm = "cancel"
 				m.status = "cancel this run? (y/n)"
+			}
+			return m, nil
+		case "r":
+			if m.canRerun() {
+				m.confirm, m.rerunFrom = "rerun", ""
+				m.status = "rerun " + m.st.Run.Name + ", reusing its finished tasks? (y/n)"
+			}
+			return m, nil
+		case "R":
+			if t := m.selected(); t != nil && m.canRerun() {
+				m.confirm, m.rerunFrom = "rerun", state.StepKey(t.Label)
+				m.status = "rerun " + m.st.Run.Name + " from step " + m.rerunFrom +
+					" (that step runs again; the rest is reused if unchanged)? (y/n)"
 			}
 			return m, nil
 		}
 		return m, m.loadDetail()
 	case tea.MouseClickMsg:
-		if mm := msg.Mouse(); mm.Button == tea.MouseLeft && !m.confirmCancel {
+		if mm := msg.Mouse(); mm.Button == tea.MouseLeft && m.confirm == "" {
 			m.click(mm.X, mm.Y)
 			return m, m.loadDetail()
 		}
@@ -349,9 +422,30 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.wheel(mm.Y, -3)
 		}
 	case eventMsg:
-		m.st.Apply(fleur.Event(msg))
+		if msg.c != m.client {
+			return m, nil // from the run shown before a rerun
+		}
+		m.st.Apply(msg.ev)
 		return m, waitEvent(m.client)
+	case switchMsg:
+		if m.client != nil {
+			m.client.Close()
+		}
+		nm := New(msg.run, msg.client, msg.st)
+		nm.width, nm.height, nm.now = m.width, m.height, m.now
+		nm.filter, nm.bySample = m.filter, m.bySample
+		nm.status = "rerunning " + m.run.Name + " as " + msg.run.Name
+		if msg.client != nil {
+			return nm, tea.Batch(waitEvent(msg.client), nm.loadDetail())
+		}
+		return nm, nm.loadDetail()
+	case rerunFailedMsg:
+		m.rerunning = false
+		m.status = string(msg)
 	case closedMsg:
+		if msg.c != m.client {
+			return m, nil
+		}
 		m.disconnected = true
 		if m.st.Run.Status == "running" {
 			m.status = "connection lost"
@@ -1183,6 +1277,9 @@ func (m Model) View() tea.View {
 	help := "click to select/fold · scroll · ↑/↓ · enter fold · / search · f show · t group · 1-6 tab"
 	if (m.client != nil && !m.disconnected || m.modeLabel == "live") && m.st.Run.Status == "running" {
 		help += " · c cancel run"
+	}
+	if m.canRerun() {
+		help += " · r rerun · R from step"
 	}
 	help += " · q quit"
 	footer := dim.Render(help)

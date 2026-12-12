@@ -128,6 +128,8 @@
                        :workdir (:workdir d) :cache-mode (kw (:cache-mode d))
                        :executor (kw (:executor d)) :container-engine (kw (:container-engine d))}
                 (:resumed-from d) (assoc :resumed-from (:resumed-from d))
+                (:cwd d) (assoc :cwd (:cwd d))
+                (:rerunnable d) (assoc :rerunnable true)
                 (seq (:profiles d)) (assoc :profiles (vec (:profiles d)))))
 
       "run-summary"

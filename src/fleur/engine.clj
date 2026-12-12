@@ -458,7 +458,10 @@
                      :resumed-from (:resume-from run) :cache-mode mode
                      :executor (if (:executor opts) :custom kind)
                      :container-engine engine
-                     :profiles (:profiles-applied cfg)})
+                     :profiles (:profiles-applied cfg)
+                     ;; where it started and whether `cwl-runner --rerun` can
+                     ;; repeat it (it has a recorded command line): for the TUI
+                     :cwd (:cwd rec) :rerunnable (boolean (seq (:command-line rec)))})
     (when (and (= kind :slurm) (str/starts-with? workdir "/tmp/"))
       (log/config-warning! {:message (str "the work directory " workdir " is under /tmp: SLURM jobs "
                                           "on other nodes may not see it (use a shared filesystem, --workdir)")}))

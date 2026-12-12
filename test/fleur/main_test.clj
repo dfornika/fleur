@@ -55,3 +55,11 @@
 
 (deftest output-json-is-pretty-test
   (is (= "{\n  \"n\": 1\n}" (main/output-json {:n 1}))))
+
+(deftest rerun-args-test
+  (testing "the current options, then resuming the run, then its own command line without --resume"
+    (is (= ["-w" "/w" "--from" "per/align" "--resume=abc" "-c" "f.yml" "doc.cwl" "--n" "5"]
+           (main/rerun-args ["-w" "/w" "--rerun" "x" "--from" "per/align"]
+                            {:run-id "abc" :command-line ["-c" "f.yml" "--resume" "old" "doc.cwl" "--n" "5"]})))
+    (is (= ["--resume=abc" "resources/linear_math.cwl"]
+           (main/rerun-args ["--rerun=last"] {:run-id "abc" :command-line ["--resume" "resources/linear_math.cwl"]})))))

@@ -86,7 +86,20 @@ Keys: `↑/↓` or `j/k` select, `PgUp/PgDn` (`ctrl+u/d`) by 10, `g/G`
 first/last, `enter`/`space` fold or unfold a group, `→/←` (`l/h`) unfold /
 fold (from a task, onto its group), `+`/`-` unfold / fold all, `f` filter,
 `/` search, `t` group by step / by sample, `1`–`6` detail tab, `b` back (after following a link),
-`c` cancel the run (live; asks to confirm), `q` quit.
+`c` cancel the run (live; asks to confirm), `r` rerun a finished run,
+`R` rerun it from the selected task's step (both ask to confirm), `q` quit.
+
+### Rerun
+
+On a finished run started by `cwl-runner`, `r` starts
+`cwl-runner -w <workdir> --rerun <run>` in the directory the run was started
+in: its own command line again, resumed from it, so every unchanged task is
+reused and failed ones run again (after you fixed the tool, its inputs or
+the config). `R` adds `--from <step>` for the selected task's step, so that
+step runs again even if nothing changed. The new run is detached (it keeps
+going if you quit), its output goes to `rerun-<time>.log` in the old run's
+directory, and the TUI switches to it as soon as its control socket is up.
+`cwl-runner` is found on the PATH, or set `FLEUR_CWL_RUNNER`.
 
 ## Layout
 

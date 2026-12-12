@@ -51,7 +51,7 @@ func main() {
 	}
 
 	var model ui.Model
-	if c, err := connect(run); err == nil {
+	if c, err := fleur.Connect(run, "fleur-tui"); err == nil {
 		defer c.Close()
 		model = ui.New(run, c, nil)
 	} else {
@@ -65,26 +65,6 @@ func main() {
 	if _, err := tea.NewProgram(model).Run(); err != nil {
 		fail(err)
 	}
-}
-
-// connect dials a live run's socket and subscribes to its whole event stream.
-func connect(run fleur.Run) (*fleur.Client, error) {
-	if !run.Live() {
-		return nil, fmt.Errorf("not running")
-	}
-	c, err := fleur.Dial(run.Socket)
-	if err != nil {
-		return nil, err
-	}
-	if h, err := c.Hello("fleur-tui"); err != nil || h.Version < 1 {
-		c.Close()
-		return nil, fmt.Errorf("handshake failed: %v", err)
-	}
-	if err := c.Subscribe(0); err != nil {
-		c.Close()
-		return nil, err
-	}
-	return c, nil
 }
 
 func defaultWorkdir() string {

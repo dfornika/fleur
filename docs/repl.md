@@ -116,7 +116,9 @@ exit code, and the steps and tasks that were still running are `:cancelled`.
 ## Fix and rerun
 
 When a run fails, the failed task is data, and the fix-rerun loop reuses
-everything that did not change:
+everything that did not change. (Outside the REPL, `cwl-runner --rerun RUN
+[--from STEP]` and the TUI's `r`/`R` keys do the same for a run started by
+`cwl-runner`.)
 
 ```clojure
 (api/failed h)                  ; the failed tasks, navigable

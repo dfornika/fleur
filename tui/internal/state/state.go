@@ -17,6 +17,8 @@ import (
 // Run is the run-level summary.
 type Run struct {
 	ID, Name, Status, Workdir, Executor, Error string
+	Cwd                                        string // where it was started
+	Rerunnable                                 bool   // `cwl-runner --rerun` can repeat it
 	Start, End                                 int64
 }
 
@@ -182,7 +184,9 @@ func (s *State) Apply(ev fleur.Event) {
 	switch ev.Event {
 	case "run-start":
 		s.Run = Run{ID: str(d, "run-id"), Name: str(d, "name"), Status: "running",
-			Workdir: str(d, "workdir"), Executor: str(d, "executor"), Start: ev.T}
+			Workdir: str(d, "workdir"), Executor: str(d, "executor"), Start: ev.T,
+			Cwd: str(d, "cwd")}
+		s.Run.Rerunnable, _ = d["rerunnable"].(bool)
 	case "run-summary":
 		s.Run.Status, s.Run.End, s.Run.Error = str(d, "status"), ev.T, str(d, "error")
 		if s.Run.Status == "failed" || s.Run.Status == "cancelled" {
