@@ -83,7 +83,13 @@
   (let [st (ev/reduce-events (evs ["task-start" {:workdir "/w/a" :step "a"}]
                                   ["task-running" {:workdir "/w/a" :step "a"}]))]
     (is (= :running (get-in st [:tasks "/w/a" :status])))
-    (is (nil? (get-in st [:tasks "/w/a" :queue])) "not a batch-queue state")))
+    (is (nil? (get-in st [:tasks "/w/a" :queue])) "not a batch-queue state"))
+  (testing "a task admitted just as the run failed counts as cancelled"
+    (let [st (ev/reduce-events (evs ["run-start" {:name "r"}]
+                                    ["task-start" {:workdir "/w/a" :step "a"}]
+                                    ["run-summary" {:status :failed}]
+                                    ["task-running" {:workdir "/w/a" :step "a"}]))]
+      (is (= :cancelled (get-in st [:tasks "/w/a" :status]))))))
 
 (deftest json-round-trip-test
   (testing "events read back from JSON fold into the same state"

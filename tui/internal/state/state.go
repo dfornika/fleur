@@ -7,6 +7,7 @@ package state
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/dfornika/fleur/tui/internal/fleur"
@@ -183,7 +184,11 @@ func (s *State) Apply(ev fleur.Event) {
 		t := s.task(str(d, "workdir"))
 		t.JobID, t.Status = str(d, "job-id"), "queued"
 	case "task-running": // the local executor admitted it
-		s.task(str(d, "workdir")).Status = "running"
+		t := s.task(str(d, "workdir"))
+		t.Status = "running"
+		if s.Run.Status == "failed" || s.Run.Status == "cancelled" {
+			t.Status = "cancelled" // admitted just as the run failed
+		}
 	case "task-state":
 		t := s.task(str(d, "workdir"))
 		switch str(d, "state") {
@@ -382,8 +387,18 @@ func (s *State) StepGroups() []*StepGroup {
 // without scatter indices), for the folding task list.
 type TaskGroup struct {
 	Key   string
-	Tasks []*Task        // sorted: failed, active, then finished (newest first)
+	Name  string         // display name: Key, or a sample group's tag
+	Tasks []*Task        // by step: failed, active, then finished (newest first); by sample: by start
 	Count map[string]int // tasks per status
+	Chain []StepCell     // by sample: the job's steps in pipeline order
+}
+
+// StepCell is one step of a sample's pipeline: its status ("pending" if
+// it has not started) and, for a scattered step, its jobs done/total.
+type StepCell struct {
+	Name           string
+	Status         string
+	Done, ScatterN int
 }
 
 // Fold reports whether the group stands for several (scattered) tasks and
@@ -412,8 +427,8 @@ func (g *TaskGroup) Status() string {
 	return "succeeded"
 }
 
-// statusRank orders tasks within a group: what needs attention first.
-func statusRank(st string) int {
+// StatusRank orders tasks within a group: what needs attention first.
+func StatusRank(st string) int {
 	switch st {
 	case "failed":
 		return 0
@@ -436,7 +451,7 @@ func (s *State) TaskGroups() []*TaskGroup {
 		key, _ := stepKey(t.Label)
 		g := byKey[key]
 		if g == nil {
-			g = &TaskGroup{Key: key, Count: map[string]int{}}
+			g = &TaskGroup{Key: key, Name: key, Count: map[string]int{}}
 			byKey[key] = g
 			out = append(out, g)
 		}
@@ -446,7 +461,7 @@ func (s *State) TaskGroups() []*TaskGroup {
 	for _, g := range out {
 		sort.SliceStable(g.Tasks, func(i, j int) bool {
 			a, b := g.Tasks[i], g.Tasks[j]
-			ra, rb := statusRank(a.Status), statusRank(b.Status)
+			ra, rb := StatusRank(a.Status), StatusRank(b.Status)
 			if ra != rb {
 				return ra < rb
 			}
@@ -455,6 +470,181 @@ func (s *State) TaskGroups() []*TaskGroup {
 			}
 			return a.Start < b.Start
 		})
+	}
+	return out
+}
+
+// jobKey is the outermost scatter job a task belongs to: its label up to
+// the first scatter index ("per_sample/3/call/1" → "per_sample/3"), or ""
+// for a task outside any scatter.
+func jobKey(label string) string {
+	segs := strings.Split(label, "/")
+	for i, seg := range segs {
+		if seg != "" && strings.Trim(seg, "0123456789") == "" {
+			return strings.Join(segs[:i+1], "/")
+		}
+	}
+	return ""
+}
+
+// SampleGroups groups the tasks by sample: by the outermost scatter job
+// they belong to (one per sample in a per-sample scatter), named by its
+// tasks' shortest tag (the sample id; inner steps may add to it, as in
+// "sample004 chr2"). A task outside any scatter is a group of its own.
+// Tasks are in start order, and Chain is the job's steps, with the steps
+// the other jobs have run and this one has not yet as "pending".
+func (s *State) SampleGroups() []*TaskGroup {
+	var out []*TaskGroup
+	byKey := map[string]*TaskGroup{}
+	for _, wd := range s.TaskOrder {
+		t := s.Tasks[wd]
+		key := jobKey(t.Label)
+		if key == "" {
+			key = t.Label
+		}
+		g := byKey[key]
+		if g == nil {
+			g = &TaskGroup{Key: key, Name: key, Count: map[string]int{}}
+			byKey[key] = g
+			out = append(out, g)
+		}
+		g.Tasks = append(g.Tasks, t)
+		g.Count[t.Status]++
+		if t.Tag != "" && (g.Name == key || len(t.Tag) < len(g.Name)) {
+			g.Name = t.Tag
+		}
+	}
+	// each job's steps by name relative to the job ("call"), in first-start
+	// order across all jobs
+	running, failed := map[string]bool{}, map[string]bool{}
+	for _, t := range s.Tasks {
+		switch t.Status {
+		case "running":
+			running[t.Label] = true
+		case "failed":
+			failed[t.Label] = true
+		}
+	}
+	under := func(set map[string]bool, path string) bool {
+		for l := range set {
+			if l == path || strings.HasPrefix(l, path+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	type cellAt struct {
+		job, name string
+	}
+	cells := map[cellAt]*StepCell{}
+	var names []string
+	seen := map[string]bool{}
+	for _, k := range s.StepOrder {
+		st := s.Steps[k]
+		if st == nil {
+			continue
+		}
+		job := jobKey(st.Path)
+		if job == "" || st.Path == job || byKey[job] == nil {
+			continue
+		}
+		name := StepKey(strings.TrimPrefix(st.Path, job+"/"))
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+		status := st.Status
+		switch {
+		case under(failed, st.Path): // not "cancelled" when the run then stops
+			status = "failed"
+		case status == "running" && under(running, st.Path):
+		case status == "running":
+			status = "waiting"
+		}
+		c := cells[cellAt{job, name}]
+		if c == nil {
+			c = &StepCell{Name: name, Status: status}
+			cells[cellAt{job, name}] = c
+		} else if cellRank(status) < cellRank(c.Status) {
+			c.Status = status
+		}
+		c.Done += st.ScatterDone
+		c.ScatterN += st.ScatterN
+	}
+	out = byScatterIndex(out)
+	for _, g := range out {
+		sort.SliceStable(g.Tasks, func(i, j int) bool { return g.Tasks[i].Start < g.Tasks[j].Start })
+		if g.Key == g.Tasks[0].Label && jobKey(g.Key) == "" {
+			continue // a task outside any scatter
+		}
+		for _, n := range names {
+			if c := cells[cellAt{g.Key, n}]; c != nil {
+				g.Chain = append(g.Chain, *c)
+			} else {
+				g.Chain = append(g.Chain, StepCell{Name: n, Status: "pending"})
+			}
+		}
+	}
+	return out
+}
+
+// cellRank: when several runs make up one cell, the most telling status wins.
+func cellRank(st string) int {
+	switch st {
+	case "failed":
+		return 0
+	case "running":
+		return 1
+	case "waiting":
+		return 2
+	case "cancelled":
+		return 3
+	case "done":
+		return 4
+	}
+	return 5 // skipped
+}
+
+// byScatterIndex orders the jobs of one scatter by index (sample001,
+// sample002, ... rather than in start order), each scatter's jobs where its
+// first job started; other groups keep their place.
+func byScatterIndex(gs []*TaskGroup) []*TaskGroup {
+	index := func(key string) (parent string, i int) {
+		cut := strings.LastIndex(key, "/")
+		n, err := strconv.Atoi(key[cut+1:])
+		if cut < 0 || err != nil {
+			return "", -1
+		}
+		return key[:cut], n
+	}
+	blocks := map[string][]*TaskGroup{}
+	var order []*TaskGroup // a group, or the first job of each scatter
+	for _, g := range gs {
+		p, i := index(g.Key)
+		if i < 0 || g.Key == g.Tasks[0].Label && jobKey(g.Key) == "" {
+			order = append(order, g)
+			continue
+		}
+		if blocks[p] == nil {
+			order = append(order, g)
+		}
+		blocks[p] = append(blocks[p], g)
+	}
+	var out []*TaskGroup
+	for _, g := range order {
+		p, i := index(g.Key)
+		b := blocks[p]
+		if i < 0 || b == nil {
+			out = append(out, g)
+			continue
+		}
+		sort.SliceStable(b, func(x, y int) bool {
+			_, a := index(b[x].Key)
+			_, c := index(b[y].Key)
+			return a < c
+		})
+		out = append(out, b...)
+		delete(blocks, p)
 	}
 	return out
 }

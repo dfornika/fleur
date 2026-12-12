@@ -199,7 +199,12 @@
       (upsert-task state (:workdir d) {:job-id (:job-id d) :status :queued})
 
       "task-running"
-      (upsert-task state (:workdir d) {:status :running})
+      ;; a task admitted just as the run failed is reported after the
+      ;; run's end; it is cancelled, not running
+      (upsert-task state (:workdir d)
+                   {:status (if (#{:failed :cancelled} (get-in state [:run :status]))
+                              :cancelled
+                              :running)})
 
       "task-state"
       (let [q (kw (:state d))]
