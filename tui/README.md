@@ -46,6 +46,14 @@ The work directory defaults to `$FLEUR_WORKDIR`, else `./work` (as the CLI).
 Start a run in one terminal (`cwl-runner -w work doc.cwl …`) and
 `fleur-tui -w work` in another.
 
+**Mouse.** Everything in the task list works with the mouse: a toolbar
+under the Tasks title holds a search box (click it and type; `enter` or a
+click elsewhere keeps the search, `✕` clears it), the grouping (`step` /
+`sample`) and the status filter (`all` / `active` / `failed` / `done`).
+Click a task to select it, a group header to fold or unfold it, a step in
+the Steps pane to jump to its tasks; the wheel scrolls the list. (The TUI
+captures the mouse, so select text in the terminal with shift+drag.)
+
 Keys: `↑/↓` or `j/k` select, `PgUp/PgDn` (`ctrl+u/d`) by 10, `g/G`
 first/last, `enter`/`space` fold or unfold a group, `→/←` (`l/h`) unfold /
 fold (from a task, onto its group), `+`/`-` unfold / fold all, `f` filter,

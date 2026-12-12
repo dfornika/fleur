@@ -353,6 +353,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if t := m.selected(); t != nil {
 			return m, m.stderrTail(t.Workdir)
 		}
+	case tea.MouseClickMsg:
+		if mm := msg.Mouse(); mm.Button == tea.MouseLeft && !m.confirmCancel {
+			m.click(mm.X, mm.Y)
+			if t := m.selected(); t != nil {
+				return m, m.stderrTail(t.Workdir)
+			}
+		}
+	case tea.MouseWheelMsg:
+		rows := m.rows()
+		i := m.cursor(rows)
+		switch msg.Mouse().Button {
+		case tea.MouseWheelDown:
+			m.selectRow(rows, min(len(rows)-1, i+3))
+		case tea.MouseWheelUp:
+			m.selectRow(rows, max(0, i-3))
+		}
+		if t := m.selected(); t != nil {
+			return m, m.stderrTail(t.Workdir)
+		}
 	case eventMsg:
 		m.st.Apply(fleur.Event(msg))
 		return m, waitEvent(m.client)
@@ -555,20 +574,167 @@ func groupSummary(g *state.TaskGroup, plain bool) string {
 	return strings.Join(parts, "  ")
 }
 
+// Rows of the tasks pane above the list: title, toolbar, column header.
+const tasksChrome = 3
+
+// window is the range of rows shown when the list has `height` lines
+// (including the column header), keeping the selection in view.
+func (m Model) window(rows []row, height int) (start, end int) {
+	visible := max(1, height-1)
+	cur := m.cursor(rows)
+	if cur >= visible {
+		start = cur - visible + 1
+	}
+	return start, min(len(rows), start+visible)
+}
+
+// hit is a clickable span of the toolbar.
+type hit struct {
+	x0, x1 int // [x0, x1) in cells from the pane's left edge
+	act    func(m *Model)
+}
+
+const searchW = 20 // the search box's text width
+
+// toolbar is the line under the Tasks title: the search box, the grouping
+// and the status filter, all clickable (hits gives where).
+func (m Model) toolbar() (string, []hit) {
+	var b strings.Builder
+	var hits []hit
+	add := func(s string, act func(m *Model)) {
+		x := lipgloss.Width(b.String())
+		b.WriteString(s)
+		if act != nil {
+			hits = append(hits, hit{x, x + lipgloss.Width(s), act})
+		}
+	}
+	// search box
+	text := m.query
+	if m.searching {
+		text += "█"
+	}
+	field := ""
+	if text == "" {
+		field = dim.Render(fmt.Sprintf("%-*s", searchW, "type to search…"))
+	} else {
+		r := []rune(text)
+		if len(r) > searchW {
+			r = r[len(r)-searchW:]
+		}
+		field = fmt.Sprintf("%-*s", searchW, string(r))
+	}
+	brk := dim
+	if m.searching {
+		brk = title
+	}
+	add("Search "+brk.Render("[")+field+brk.Render("]"), func(m *Model) { m.searching = true })
+	if m.query != "" {
+		add(" ✕", func(m *Model) { m.query, m.searching = "", false; m.selKey, m.selIdx = "", 0 })
+	} else {
+		add("  ", nil)
+	}
+	option := func(label string, on bool, act func(m *Model)) {
+		if on {
+			add(selSty.Render(" "+label+" "), act)
+		} else {
+			add(dim.Render(" "+label+" "), act)
+		}
+	}
+	add("   by", nil)
+	option("step", !m.bySample, func(m *Model) { m.setBySample(false) })
+	option("sample", m.bySample, func(m *Model) { m.setBySample(true) })
+	add("   show", nil)
+	for i, f := range filters {
+		option(f.name, m.filter == i, func(m *Model) { m.filter = i })
+	}
+	return b.String(), hits
+}
+
+// showStep lists the tasks of step `key` (by step, unfolded, selected).
+func (m *Model) showStep(key string) {
+	m.setBySample(false)
+	m.open[key] = true
+	rows := m.rows()
+	for i, r := range rows {
+		if r.g.Key == key {
+			m.selectRow(rows, i)
+			return
+		}
+	}
+	m.status = "no tasks shown for " + key
+}
+
+func (m *Model) setBySample(on bool) {
+	if m.bySample != on {
+		m.bySample = on
+		m.selKey, m.selIdx = "", 0
+	}
+}
+
+// layout is where the panes go for the current size.
+type layout struct {
+	header, steps string
+	w, inner      int
+	tasksTop      int // screen line of the tasks pane's top border
+	taskRows      int // lines for the list (column header + rows)
+}
+
+func (m Model) layout() layout {
+	w := max(40, m.width)
+	l := layout{w: w, inner: w - 4, header: m.header()}
+	l.steps = box.Width(w).Render(m.steps(l.inner))
+	l.tasksTop = lipgloss.Height(l.header) + lipgloss.Height(l.steps)
+	free := max(6, m.height-l.tasksTop-2)
+	l.taskRows = max(3, free*3/5-4) // the task list gets more room than stderr
+	return l
+}
+
+// click handles a left click at screen cell (x, y): toolbar controls, task
+// rows (select; a group header also folds/unfolds). A click outside the
+// search box ends typing in it.
+func (m *Model) click(x, y int) {
+	l := m.layout()
+	line, col := y-l.tasksTop-1, x-2 // inside the box border and padding
+	m.searching = false
+	if y < l.tasksTop { // the steps pane: show that step's tasks
+		if k := y - lipgloss.Height(l.header) - 2; k >= 0 {
+			if gs := m.st.StepGroups(); k < len(gs) {
+				m.showStep(gs[k].Key)
+			}
+		}
+		return
+	}
+	if line == 1 {
+		_, hits := m.toolbar()
+		for _, h := range hits {
+			if col >= h.x0 && col < h.x1 {
+				h.act(m)
+				return
+			}
+		}
+		return
+	}
+	rows := m.rows()
+	start, end := m.window(rows, l.taskRows)
+	i := line - tasksChrome
+	if i < 0 || i >= end-start {
+		return
+	}
+	m.selectRow(rows, start+i)
+	if r := rows[start+i]; r.t == nil { // a group header: fold or unfold
+		m.open[r.g.Key] = !m.isOpen(r.g)
+	}
+}
+
 func (m Model) tasks(width, height int) string {
 	var b strings.Builder
 	title := head.Render("Tasks")
 	if n := len(m.st.TaskOrder); n > 0 {
-		by := "step"
-		if m.bySample {
-			by = "sample"
-		}
-		title += dim.Render(fmt.Sprintf("  %d · by %s · showing %s", n, by, filters[m.filter].name))
-		if m.query != "" {
-			title += "  " + bold.Render("/"+m.query)
-		}
+		title += dim.Render(fmt.Sprintf("  %d", n))
 	}
 	b.WriteString(title + "\n")
+	bar, _ := m.toolbar()
+	b.WriteString(truncANSI(bar, width) + "\n")
 	rows := m.rows()
 	if len(rows) == 0 {
 		if len(m.st.TaskOrder) == 0 {
@@ -578,20 +744,16 @@ func (m Model) tasks(width, height int) string {
 			if m.query != "" {
 				what += " matching " + strconv.Quote(m.query)
 			}
-			b.WriteString(dim.Render("(no " + what + " · f filter · / search · esc clears the search)"))
+			b.WriteString(dim.Render("(no " + what + ")"))
 		}
 		return b.String()
 	}
 	labelW := max(10, width-38)
 	b.WriteString(dim.Render(fmt.Sprintf("  %-*s %-10s %4s %8s %8s", labelW, "task", "status", "exit",
 		"wall", "peak mem")) + "\n")
-	visible := max(1, height-1) // minus the column header
+	start, end := m.window(rows, height)
 	cur := m.cursor(rows)
-	start := 0
-	if cur >= visible {
-		start = cur - visible + 1
-	}
-	end := min(len(rows), start+visible)
+	visible := end - start
 	for i := start; i < end; i++ {
 		r := rows[i]
 		var line string
@@ -647,7 +809,7 @@ func (m Model) tasks(width, height int) string {
 		}
 		b.WriteString(line + "\n")
 	}
-	if len(rows) > visible {
+	if len(rows) > visible || start > 0 {
 		b.WriteString(dim.Render(fmt.Sprintf("%d–%d of %d rows", start+1, end, len(rows))))
 	}
 	return strings.TrimRight(b.String(), "\n")
@@ -678,30 +840,26 @@ func (m Model) stderrPane(width, rows int) string {
 
 // View renders the screen.
 func (m Model) View() tea.View {
-	w := max(40, m.width)
-	inner := w - 4 // box border + padding
-	header := m.header()
-	steps := box.Width(w).Render(m.steps(inner))
-	used := lipgloss.Height(header) + lipgloss.Height(steps) + 2
-	free := max(6, m.height-used)
-	taskRows := max(3, free*3/5-3) // the task list gets more room than stderr
-	tasks := box.Width(w).Render(m.tasks(inner, taskRows))
-	errRows := max(2, m.height-used-lipgloss.Height(tasks)-4)
+	l := m.layout()
+	w, inner, header, steps := l.w, l.inner, l.header, l.steps
+	tasks := box.Width(w).Render(m.tasks(inner, l.taskRows))
+	errRows := max(2, m.height-l.tasksTop-lipgloss.Height(tasks)-4)
 	stderr := box.Width(w).Render(m.stderrPane(inner, errRows))
-	help := "↑/↓ select · enter fold · +/- all · f filter · / search · t by step/sample"
+	help := "click to select/fold · ↑/↓ · enter fold · / search · f show · t by step/sample"
 	if (m.client != nil && !m.disconnected || m.modeLabel == "live") && m.st.Run.Status == "running" {
 		help += " · c cancel run"
 	}
 	help += " · q quit"
 	footer := dim.Render(help)
 	if m.searching {
-		footer = bold.Render("/"+m.query+"█") + "  " + dim.Render("enter keep · esc clear")
+		footer = dim.Render("typing a search · enter or click elsewhere to keep it · esc to clear it")
 	}
 	if m.status != "" {
 		footer = bold.Render(m.status) + "  " + footer
 	}
 	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, header, steps, tasks, stderr, footer))
 	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = "fleur · " + m.run.Name
 	return v
 }
