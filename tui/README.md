@@ -5,7 +5,10 @@ A **running** run is followed live through its control socket (the
 protocol in [`../docs/protocol.md`](../docs/protocol.md)); a **finished**
 one is replayed from its recorded `events.jsonl`.
 
-This is a scaffold: run header and counts, steps with scatter progress, a
+This is a scaffold: run header and counts, steps with scatter progress (a
+step of a scattered sub-workflow is one row counting its runs:
+`per_sample/align 8/40 · 7 running · 23 waiting`, where waiting runs have
+started but their tasks wait for the executor), a
 task table (status, exit code, wall time, peak memory; tasks are named by
 label and [tag](../docs/tags.md), e.g. `stats/2 (sampleC)`), the selected
 task's stderr, and cancelling the run.

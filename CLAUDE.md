@@ -454,7 +454,12 @@ through the control socket; finished runs are replayed. `cd tui && go test
 `variant-calling/` (bwa/samtools/bcftools, one sample), `read-qc/` (host
 python only; scatter over sample records, `cwl.output.json`; also a benchmark
 case) and `multi-sample-variant-calling/` (index once, per-sample
-sub-workflow scattered over records, joint calling, truth scoring).
+sub-workflow scattered over records, joint calling, truth scoring). `demo/`
+is a pipeline-shaped workflow of fake host-`python3` tools for watching runs
+(TUI, `--progress`) and the fix-and-rerun loop: `--n` samples, durations in
+`[min_secs, max_secs]`, `fail_rate` (deterministic per-sample failures, only
+in the failing task's argv, so `--resume` reruns just those) and
+`flaky_rate` (random exit 75, retried via `demo/fleur.yml`).
 `workflows/test-data/short-reads/` is a deterministic synthetic dataset
 (`generate_data.py`): a 10 kb reference, four samples (one single-end, one
 failing QC) with planted SNPs in `truth.tsv`, and samplesheets. The

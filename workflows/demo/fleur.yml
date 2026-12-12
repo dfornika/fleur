@@ -1,0 +1,5 @@
+# Run config for the demo (pass with `-c workflows/demo/fleur.yml`):
+# retry the demo's transient failures (flaky_rate, exit 75) twice.
+retry:
+  maxRetries: 2
+  retryOn: [75]

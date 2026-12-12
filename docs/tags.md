@@ -59,7 +59,8 @@ A config `tag` wins over the step's tag, which wins over the tool's.
 - **CLI log lines:** cached, failed and retried tasks; with `-v`, task
   start/finish, stderr; failure messages.
 - **Event log and control protocol:** the `tag` field of the `task-start`,
-  `task-done`, `task-cached`, `task-outputs`, `task-retry`, `task-state` and
+  `task-done`, `task-cached`, `task-outputs`, `task-retry`, `task-running`,
+  `task-state` and
   `tool-failed` events, and `:tag` on the task in the run's state.
 - **TUI:** the task table and the stderr pane title.
 - **SLURM:** the job name (`fleur-<run>-<label>-<tag>`), so `squeue` shows the

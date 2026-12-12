@@ -198,6 +198,9 @@
       "task-submitted"
       (upsert-task state (:workdir d) {:job-id (:job-id d) :status :queued})
 
+      "task-running"
+      (upsert-task state (:workdir d) {:status :running})
+
       "task-state"
       (let [q (kw (:state d))]
         (upsert-task state (:workdir d)

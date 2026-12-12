@@ -75,7 +75,8 @@ notifications may arrive before the `subscribe` response; the response's
 `event` is one of the `fleur.events` lifecycle events, among them
 `run-start`, `workflow-start`/`-done`, `step-start`/`-done`/`-skipped`,
 `scatter-start`/`-progress`/`-done`, `task-start`, `task-submitted`,
-`task-state` (SLURM queue state), `task-done` (exit code, `usage`),
+`task-running` (the local executor started it, after waiting for free
+cores/RAM), `task-state` (SLURM queue state), `task-done` (exit code, `usage`),
 `task-outputs`, `task-cached`, `task-retry`, `tool-failed`,
 `image-pull`/`-ready`, `*-warning`, `run-outputs` and `run-summary` (the
 last). They are the same events, in the same order, as the run's

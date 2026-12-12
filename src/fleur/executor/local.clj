@@ -119,46 +119,50 @@
       (when (:shutdown? @state)
         (throw (ex-info "executor is shut down" {:task-id id})))
       (swap! state assoc-in [:tasks id] {:future fut :task task :cancelled? false})
-      (.submit threads
-               ^Runnable
-               (fn []
-                 (let [cancelled? #(get-in @state [:tasks id :cancelled?])
-                       admitted? (volatile! false)]
-                   (try
-                     ;; admission: wait until the request fits the free budget
-                     (.lock lock)
+      ;; the executor's threads don't inherit the run's bindings (event sink)
+      (let [running! (bound-fn* #(log/task-running! {:step (:label task) :tag (:tag task)
+                                                     :workdir (:dir task)}))]
+        (.submit threads
+                 ^Runnable
+                 (fn []
+                   (let [cancelled? #(get-in @state [:tasks id :cancelled?])
+                         admitted? (volatile! false)]
                      (try
-                       (loop []
-                         (let [{:keys [used-cores used-ram]} @state]
-                           (cond
-                             (cancelled?) (throw (CancellationException. (str "task " id " cancelled")))
-                             (and (<= (+ used-cores (:cores req)) total-cores)
-                                  (<= (+ used-ram (:ram req)) total-ram))
-                             (do (swap! state #(-> % (update :used-cores + (:cores req))
-                                                   (update :used-ram + (:ram req))))
-                                 (vreset! admitted? true))
-                             :else (do (.await freed) (recur)))))
-                       (finally (.unlock lock)))
-                     (let [result (run-wrapper!
-                                   task
-                                   (fn [p]
-                                     (swap! state assoc-in [:tasks id :process] p)
-                                     ;; cancelled between admission and start
-                                     (when (cancelled?) (stop-task! task p))))]
-                       (if (cancelled?)
-                         (.completeExceptionally fut (CancellationException. (str "task " id " cancelled")))
-                         (.complete fut result)))
-                     (catch Throwable t
-                       (.completeExceptionally fut t))
-                     (finally
+                     ;; admission: wait until the request fits the free budget
                        (.lock lock)
                        (try
-                         (swap! state (fn [s]
-                                        (cond-> (update s :tasks dissoc id)
-                                          @admitted? (-> (update :used-cores - (:cores req))
-                                                         (update :used-ram - (:ram req))))))
-                         (.signalAll freed)
-                         (finally (.unlock lock))))))))
+                         (loop []
+                           (let [{:keys [used-cores used-ram]} @state]
+                             (cond
+                               (cancelled?) (throw (CancellationException. (str "task " id " cancelled")))
+                               (and (<= (+ used-cores (:cores req)) total-cores)
+                                    (<= (+ used-ram (:ram req)) total-ram))
+                               (do (swap! state #(-> % (update :used-cores + (:cores req))
+                                                     (update :used-ram + (:ram req))))
+                                   (vreset! admitted? true))
+                               :else (do (.await freed) (recur)))))
+                         (finally (.unlock lock)))
+                       (running!)
+                       (let [result (run-wrapper!
+                                     task
+                                     (fn [p]
+                                       (swap! state assoc-in [:tasks id :process] p)
+                                     ;; cancelled between admission and start
+                                       (when (cancelled?) (stop-task! task p))))]
+                         (if (cancelled?)
+                           (.completeExceptionally fut (CancellationException. (str "task " id " cancelled")))
+                           (.complete fut result)))
+                       (catch Throwable t
+                         (.completeExceptionally fut t))
+                       (finally
+                         (.lock lock)
+                         (try
+                           (swap! state (fn [s]
+                                          (cond-> (update s :tasks dissoc id)
+                                            @admitted? (-> (update :used-cores - (:cores req))
+                                                           (update :used-ram - (:ram req))))))
+                           (.signalAll freed)
+                           (finally (.unlock lock)))))))))
       fut))
 
   (cancel! [this task-id]
