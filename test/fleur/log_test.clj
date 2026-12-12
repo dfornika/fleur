@@ -2,7 +2,8 @@
   "Tests for the run-feedback event layer. These capture Telemere *signals*
    directly (via `with-signals`) rather than asserting on stderr/file output, so
    they need no handler plumbing and stay fast."
-  (:require [clojure.test :refer [deftest testing is use-fixtures]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest testing is use-fixtures]]
             [taoensso.telemere :as t]
             [fleur.events :as events]
             [fleur.log :as log]
@@ -136,6 +137,31 @@
                         ["task-done" {:workdir "/w/c" :exit 0} 3]])]
       (is (= "[fleur] ⠋   search   tasks 0/3   2/3 steps   jobs: 1 pending · 1 running   0:04"
              (log/render-live st 4000)))))
+  (testing "in-flight task tags: on the step's line, nested ones on the outer step, capped"
+    (let [start (fn [wd path tag] ["task-start" {:workdir wd :step path :path path :tag tag} 1])
+          st (state-of [["workflow-start" {:n-steps 2 :path ""} 0]
+                        ["step-start" {:step "stats" :path "stats"} 0]
+                        ["scatter-start" {:path "stats" :n 6} 0]
+                        (start "/w/0" "stats/0" "sampleA")
+                        (start "/w/1" "stats/1" "sampleB")
+                        (start "/w/2" "stats/2" "a-very-long-sample-name-indeed")
+                        (start "/w/3" "stats/3" "sampleD")
+                        (start "/w/4" "stats/4" "sampleE")
+                        ["task-done" {:workdir "/w/1" :exit 0} 2]
+                        ["scatter-progress" {:path "stats" :done 1 :n 6} 2]])]
+      (is (= "[fleur] ⠋   stats   tasks 1/6   sampleA, a-very-long-sample-name…, sampleD +1   1/2 steps   0:04"
+             (log/render-live st 4000)))
+      (let [st (state-of [["workflow-start" {:n-steps 3 :path ""} 0]
+                          ["step-start" {:step "align" :path "align"} 0]
+                          ["step-start" {:step "qc" :path "qc"} 0]
+                          ["step-start" {:step "bwa" :path "align/0/bwa"} 0]
+                          ["task-start" {:workdir "/w/a" :step "align/0/bwa" :path ["align" 0 "bwa"] :tag "s1"} 1]
+                          ["task-start" {:workdir "/w/q" :step "qc" :path ["qc"]} 1]])]
+        (is (= ["s1"] (:tags (first (:running (log/progress-view st))))))
+        (is (= "[fleur]     ▸ bwa   s1   0:04"
+               (last (str/split-lines (log/render-live st 4000)))))
+        (is (not (contains? (second (:running (log/progress-view st))) :tags))
+            "an untagged task adds nothing"))))
   (testing "nothing running renders nothing"
     (is (nil? (log/render-live (state-of [["workflow-start" {:n-steps 1 :path ""} 0]]) 10))))
   (testing "several running steps render a summary line plus one line each"

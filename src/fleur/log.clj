@@ -48,12 +48,27 @@
 (defn progress-view
   "What the live block shows, from a run state (`fleur.events`):
      {:total-steps n :completed k :run-start ms :done? bool
-      :running [{:step :scatter {:done :n} :start ms} ...]   ; in start order
+      :running [{:step :scatter {:done :n} :start ms
+                 :tags [..]} ...]                             ; in start order
       :jobs    [:pending|:running ...]}                       ; batch jobs (SLURM)
+   `:tags` are the tags (`fleur:tag`) of the step's tasks still in flight
+   (also those of nested sub-workflow steps), in task start order.
    Nested sub-workflows add their steps to the totals; the run is done when
    the outermost workflow (path \"\") has finished, or the run has."
   [state]
-  (let [steps (:steps state)]
+  (let [steps (:steps state)
+        active (for [wd (:task-order state)
+                     :let [t (get-in state [:tasks wd])]
+                     :when (and (:tag t) (#{:submitted :queued :running} (:status t)))]
+                 t)
+        tags-of (fn [path]
+                  (let [n (count path)]
+                    ;; step paths come from strings ("align/0/bwa"):
+                    ;; compare scatter indices as strings
+                    (vec (distinct (for [t active
+                                         :let [tp (mapv str (:path t))]
+                                         :when (and (>= (count tp) n) (= path (subvec tp 0 n)))]
+                                     (:tag t))))))]
     {:total-steps (let [n (get-in state [:counts :steps-total])] (when (pos? (or n 0)) n))
      :completed (get-in state [:counts :steps-done] 0)
      :run-start (or (get-in state [:workflows "" :start]) (get-in state [:run :start]) 0)
@@ -62,8 +77,10 @@
      :running (vec (for [k (:step-order state)
                          :let [s (get steps k)]
                          :when (= :running (:status s))]
-                     {:step (:name s) :scatter (some-> (:scatter s) (select-keys [:done :n]))
-                      :start (:start s)}))
+                     (let [tags (tags-of (mapv str (:path s)))]
+                       (cond-> {:step (:name s) :scatter (some-> (:scatter s) (select-keys [:done :n]))
+                                :start (:start s)}
+                         (seq tags) (assoc :tags tags)))))
      :jobs (vec (keep :queue (vals (:tasks state))))}))
 
 (defn- fmt-elapsed [ms]
@@ -73,10 +90,25 @@
   "At most this many running steps get their own live line."
   8)
 
+(def ^:private max-live-tags
+  "At most this many in-flight task tags are named on a step's live line."
+  3)
+
+(defn- tag-list
+  "`a, b, c +2`: the first `max-live-tags` tags (each at most 24 chars), then
+   how many more; nil when there are none."
+  [tags]
+  (when (seq tags)
+    (let [cut #(if (> (count %) 24) (str (subs % 0 23) "…") %)
+          shown (map cut (take max-live-tags tags))
+          more (- (count tags) (count shown))]
+      (str (str/join ", " shown) (when (pos? more) (str " +" more))))))
+
 (defn render-live
   "Render the live block for run state `state` (`fleur.events`) at `now`
    (epoch millis), or nil when no step is running. One running step renders
-   as a single line (`spinner  step  [tasks k/n]  i/N steps  elapsed`);
+   as a single line (`spinner  step  [tasks k/n]  [tags]  i/N steps  elapsed`,
+   tags being those of its in-flight tasks: `sampleA, sampleC +2`);
    several render as a summary line followed by one line per running step (in
    start order, capped, with a `… n more` line). Returns a string with no
    trailing newline."
@@ -93,10 +125,11 @@
                     (str "jobs: " (get f :pending 0) " pending · " (get f :running 0) " running")))]
     (case (count running)
       0 nil
-      1 (let [{:keys [step scatter]} (first running)
+      1 (let [{:keys [step scatter tags]} (first running)
               idx (if total (min total (inc done)) (inc done))
               parts (cond-> [frame (str step)]
                       scatter (conj (tasks scatter))
+                      (seq tags) (conj (tag-list tags))
                       true    (conj (str idx (when total (str "/" total)) " steps"))
                       queue   (conj queue)
                       true    (conj (fmt-elapsed elapsed)))]
@@ -108,10 +141,11 @@
                                                               (str (count running) " running")]
                                                        queue (conj queue)
                                                        true  (conj (fmt-elapsed elapsed)))))
-            line  (fn [{:keys [step scatter start]}]
+            line  (fn [{:keys [step scatter start tags]}]
                     (str "[fleur]     ▸ "
                          (str/join "   " (cond-> [(str step)]
                                              scatter (conj (tasks scatter))
+                                             (seq tags) (conj (tag-list tags))
                                              true    (conj (fmt-elapsed (max 0 (- now (or start now)))))))))]
         (str/join "\n" (cond-> (into [head] (map line shown))
                          (pos? more) (conj (str "[fleur]     … " more " more"))))))))

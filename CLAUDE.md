@@ -359,7 +359,8 @@ sinks:
 
 The stderr view has two forms: a **live progress display** (finished steps
 scroll up as `✓` lines while a live block at the bottom tracks the running
-steps — one line with its scatter `k/n`, `step X/N`, and elapsed when a single
+steps — one line with its scatter `k/n`, the tags of its in-flight tasks
+(`sampleA, sampleC +2`), `step X/N`, and elapsed when a single
 step runs; a summary line plus one line per running step when several run
 concurrently — driven by the `progress-handler` in `fleur.log`; step events
 carry a unique `:path` key), and a **plain per-event line** fallback. The
