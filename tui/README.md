@@ -9,13 +9,25 @@ This is a scaffold: run header and counts, steps with scatter progress (a
 step of a scattered sub-workflow is one row counting its runs:
 `per_sample/align 8/40 · 7 running · 23 waiting`, where waiting runs have
 started but their tasks wait for the executor), a
-task list (columns: status, exit code, wall time, peak memory; tasks are
-named by label and [tag](../docs/tags.md), e.g. `stats/2 (sampleC)`), the
-selected task's stderr, and cancelling the run.
+task list (columns: task label, [tag](../docs/tags.md), status, exit code,
+time, CPU and peak memory), the selected task's stderr, and cancelling the
+run. Time, CPU and memory are measured by GNU time (`.command.usage`, not
+under Docker): CPU is user+sys time over wall time, so `100%` is one busy
+core; until a task ends, time is its elapsed time.
+
+The panes have fixed sizes, set by the terminal size (and the workflow's
+step count), not by what they show, so the screen does not jump as tasks
+come and go: each pane scrolls instead (a title says `1–20 of 140 · scroll
+for more`). The wheel scrolls the pane under the pointer; scrolling the
+task list leaves the selection where it is, and moving the selection with
+the keys brings it back into view. The stderr pane follows the end of the
+file until you scroll it back.
 
 The task list is grouped by step like the steps pane: a scattered step is
-one foldable row counting its tasks by status (`▸ per_sample/call (600)
-✗ 1  ● 8  ○ 12  ✓ 579`); unfolded, its tasks are listed failed first, then
+one foldable row counting its tasks by status (`▸ per_sample/call  ✗ 1  ● 8
+○ 12  ✓ 579`), with its own values in the columns: tasks ended / total under
+status, the time from its first start to its last end, mean CPU and the
+highest peak memory; unfolded, its tasks are listed failed first, then
 running, waiting, and finished (newest first). Groups with a failure
 unfold by themselves, and a failed task is selected until you move. `f`
 cycles a filter: all → active (submitted/queued/running) → failed (incl.
@@ -51,7 +63,9 @@ under the Tasks title holds a search box (click it and type; `enter` or a
 click elsewhere keeps the search, `✕` clears it), the grouping (`step` /
 `sample`) and the status filter (`all` / `active` / `failed` / `done`).
 Click a task to select it, a group header to fold or unfold it, a step in
-the Steps pane to jump to its tasks; the wheel scrolls the list. (The TUI
+the Steps pane to jump to its tasks, the toggle on the column header
+line to unfold every group (`▾ unfold all`; once all are unfolded it
+reads `▸ fold all`); the wheel scrolls. (The TUI
 captures the mouse, so select text in the terminal with shift+drag.)
 
 Keys: `↑/↓` or `j/k` select, `PgUp/PgDn` (`ctrl+u/d`) by 10, `g/G`
