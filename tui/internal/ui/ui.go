@@ -38,6 +38,7 @@ type Model struct {
 	free          bool            // the wheel scrolled the task list away from the selection
 	stepTop       int             // first step shown
 	scroll        int             // detail pane: lines scrolled (back from the end for logs)
+	back          []string        // selections before following links (detail pane), for back
 	width, height int
 	confirmCancel bool
 	disconnected  bool
@@ -321,6 +322,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.selKey, m.selIdx = "", 0
 		case "/":
 			m.searching = true
+		case "b", "backspace":
+			m.goBack()
 		case "1", "2", "3", "4", "5", "6":
 			m.tab = int(key[0] - '1')
 		case "esc":
@@ -1036,14 +1039,22 @@ func (m *Model) click(x, y int) {
 		if r := rows[start+i]; r.t == nil { // a group header: fold or unfold
 			m.open[r.g.Key] = !m.isOpen(r.g)
 		}
-	default: // the detail pane: its tabs
+	default: // the detail pane: its tabs, and links in the overview
+		t := m.selected()
 		if y == l.detailTop+1 {
-			_, hits := m.tabBar(m.selected())
+			_, hits := m.tabBar(t)
 			for _, h := range hits {
 				if col >= h.x0 && col < h.x1 {
 					h.act(m)
 					return
 				}
+			}
+			return
+		}
+		if t != nil {
+			_, start, _, links := m.detailView(t, l.inner, l.detailRows)
+			if wd, ok := links[start+y-l.detailTop-2]; ok {
+				m.jumpTo(wd)
 			}
 		}
 	}

@@ -28,7 +28,8 @@
       (is (= {:status :retried :exit 137 :reason :oom :job-id "42" :queue nil}
              (select-keys (get-in st [:tasks "/w/1"]) [:status :exit :reason :job-id :queue])))
       (is (= :succeeded (get-in st [:tasks "/w/2" :status])))
-      (is (= {:tasks-executed 2 :retries 1 :tasks-failed 0}
+      ;; executed counts successes (as the engine and CLI do), not attempts
+      (is (= {:tasks-executed 1 :retries 1 :tasks-failed 0}
              (select-keys (:counts st) [:tasks-executed :retries :tasks-failed])))
       (is (= :slurm (get-in st [:run :executor])))))
   (testing "cached tasks, skipped steps, images and warnings"
