@@ -633,6 +633,21 @@
       (when (:timed-out? result) :timeout)
       (when (= 137 (:exit result)) :oom)))
 
+(defn escalated-resources
+  "The resources (`:ram`, `:time-limit`) that change when the escalation goes
+   from `esc` to `esc'`, scaled from the failed task's `resources`; nil when
+   nothing changes (so a retry message only mentions real escalations)."
+  [resources esc esc']
+  (let [f (merge {:memory 1.0 :time 1.0} esc)
+        f' (merge {:memory 1.0 :time 1.0} esc')
+        scale (fn [v k] (long (Math/ceil (* v (/ (get f' k) (get f k))))))]
+    (not-empty
+     (cond-> {}
+       (and (:ram resources) (not= (:memory f) (:memory f')))
+       (assoc :ram (scale (:ram resources) :memory))
+       (and (:time-limit resources) (not= (:time f) (:time f')))
+       (assoc :time-limit (scale (:time-limit resources) :time))))))
+
 (defn escalate
   "The escalation after a failure with `reason`, on top of `esc` (`{:memory f
    :time f}`): memory times `memoryFactor` after an OOM kill, time times
@@ -744,13 +759,7 @@
                                       :exit (:exit result) :workdir (:dir task)
                                       :job-id (:job-id result)
                                       :escalation esc'
-                                      :resources (when (not= esc esc')
-                                                   (let [r (:resources task)
-                                                         f (merge {:memory 1.0 :time 1.0} esc)
-                                                         f' esc']
-                                                     (cond-> (select-keys r [:ram :time-limit])
-                                                       (:ram r) (update :ram #(long (Math/ceil (* % (/ (:memory f') (:memory f))))))
-                                                       (:time-limit r) (update :time-limit #(long (Math/ceil (* % (/ (:time f') (:time f)))))))))})
+                                      :resources (escalated-resources (:resources task) esc esc')})
                     (recur (inc attempt) esc'))
                   (let [stderr (wd/read-tail (stream-file task :stderr))]
                     (log/tool-failed! {:step label :tag (:tag task) :exit (:exit result) :workdir (:dir task)

@@ -457,7 +457,9 @@ python only; scatter over sample records, `cwl.output.json`; also a benchmark
 case) and `multi-sample-variant-calling/` (index once, per-sample
 sub-workflow scattered over records, joint calling, truth scoring). `demo/`
 is a pipeline-shaped workflow of fake host-`python3` tools for watching runs
-(TUI, `--progress`) and the fix-and-rerun loop: `--n` samples, durations in
+(TUI, `--progress`) and the fix-and-rerun loop (a TUI proving ground:
+nested scatter over samples then regions, `when`-skipped steps, `pickValue`,
+parallel branches, gathers): `--n` samples, durations in
 `[min_secs, max_secs]`, `fail_rate` (deterministic per-sample failures, only
 in the failing task's argv, so `--resume` reruns just those) and
 `flaky_rate` (random exit 75, retried via `demo/fleur.yml`).

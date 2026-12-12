@@ -86,6 +86,7 @@ func TestStepGroups(t *testing.T) {
 		return fleur.Event{Seq: seq, T: seq, Event: name, Data: d}
 	}
 	evs := []fleur.Event{
+		ev(0, "workflow-start", map[string]any{"path": "", "n-steps": float64(2)}),
 		ev(1, "step-start", map[string]any{"step": "prep", "path": "prep"}),
 		ev(2, "step-done", map[string]any{"path": "prep"}),
 		ev(3, "step-start", map[string]any{"step": "per", "path": "per"}),
@@ -95,6 +96,7 @@ func TestStepGroups(t *testing.T) {
 	for i := 0; i < 3; i++ { // three of four sub-workflow runs have started "qc"
 		p := fmt.Sprintf("per/%d/qc", i)
 		evs = append(evs,
+			ev(seq, "workflow-start", map[string]any{"path": fmt.Sprintf("per/%d", i), "n-steps": float64(1)}),
 			ev(seq, "step-start", map[string]any{"step": "qc", "path": p}),
 			ev(seq+1, "task-start", map[string]any{"step": p, "workdir": "/w/" + p}))
 		seq += 2
@@ -119,5 +121,9 @@ func TestStepGroups(t *testing.T) {
 	}
 	if qc.Status() != "running" || qc.End != 0 {
 		t.Errorf("per/qc: status %s end %d", qc.Status(), qc.End)
+	}
+	// header: prep, per and per/qc, each counted once; only prep is done
+	if done, total := Fold(evs).StepProgress(); done != 1 || total != 3 {
+		t.Errorf("step progress = %d/%d, want 1/3", done, total)
 	}
 }
