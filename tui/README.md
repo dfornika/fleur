@@ -65,7 +65,7 @@ click elsewhere keeps the search, `✕` clears it), the grouping (`step` /
 Click a task to select it, a group header to fold or unfold it, a step in
 the Steps pane to jump to its tasks, the toggle on the column header
 line to unfold every group (`▾ unfold all`; once all are unfolded it
-reads `▸ fold all`); the wheel scrolls. (The TUI
+reads `▸   fold all`, the arrow and "fold" staying in place); the wheel scrolls. (The TUI
 captures the mouse, so select text in the terminal with shift+drag.)
 
 Keys: `↑/↓` or `j/k` select, `PgUp/PgDn` (`ctrl+u/d`) by 10, `g/G`

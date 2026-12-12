@@ -29,7 +29,7 @@ func replayModel(t *testing.T) Model {
 func TestReplayView(t *testing.T) {
 	out := plain(replayModel(t))
 	for _, want := range []string{"fleur", "succeeded", "replay", "steps 2/2", "5 executed",
-		"stats 4/4", "report", "▸ stats", "✓ 4", "4/4", "time", "cpu", "mem", "▾ unfold all", "Search [", "type to search", "q quit"} {
+		"✓ stats   4/4  295ms", "✓ report       131ms", "report", "▸ stats", "✓ 4", "4/4", "time", "cpu", "mem", "▾ unfold all", "Search [", "type to search", "q quit"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("view lacks %q:\n%s", want, out)
 		}
@@ -209,11 +209,11 @@ func TestMouse(t *testing.T) {
 	// fold all / unfold all on the column header line
 	// one toggle: unfold all, then (all unfolded) fold all
 	m = press(m, "-")
-	if out := plain(m); !strings.Contains(out, "unfold all") || strings.Contains(out, "▸ fold all") {
+	if out := plain(m); !strings.Contains(out, "unfold all") || strings.Contains(out, "▸   fold all") {
 		t.Fatal("with groups folded the toggle offers unfold all")
 	}
 	m = clickHdr(t, m, "unfold all")
-	if out := plain(m); !strings.Contains(out, "stats/3") || !strings.Contains(out, "▸ fold all") {
+	if out := plain(m); !strings.Contains(out, "stats/3") || !strings.Contains(out, "▸   fold all") {
 		t.Error("unfold all shows every task and turns into fold all")
 	}
 	m = clickHdr(t, m, "fold all")

@@ -539,31 +539,65 @@ func scrollNote(start, end, n int) string {
 	return dim.Render(fmt.Sprintf("   %d–%d of %d · scroll for more", start+1, end, n))
 }
 
-// stepLines are the steps pane's rows, one per step group.
+// stepLines are the steps pane's rows, one per step group, in aligned
+// columns: path, progress, elapsed, then counts by status ("3 running",
+// "33 waiting", ...), each status in its own slot. Widths are taken over
+// all steps, so scrolling does not shift the columns.
 func (m Model) stepLines(width int) []string {
-	var out []string
+	type stepRow struct {
+		status, path, prog, elapsed string
+		counts                      map[string]int
+	}
+	breakdown := []string{"running", "waiting", "failed", "skipped", "cancelled"}
+	var rows []stepRow
+	pathW, progW, elW := 0, 0, 0
+	slotW := map[string]int{}
 	// a step of a scattered sub-workflow runs once per scatter job: one row
 	// per step, with its runs counted ("per_sample/qc 31/40 · 8 running")
 	for _, g := range m.st.StepGroups() {
-		status, path, prog := g.Status(), g.Key, ""
+		r := stepRow{status: g.Status(), path: g.Key, elapsed: m.elapsed(g.Start, g.End)}
 		if !g.Grouped() {
-			s := g.Steps[0]
-			status, path = s.Status, s.Path
-			if s.ScatterN > 0 {
-				prog = fmt.Sprintf(" %d/%d", s.ScatterDone, s.ScatterN)
+			st := g.Steps[0]
+			r.status, r.path = st.Status, st.Path
+			if st.ScatterN > 0 {
+				r.prog = fmt.Sprintf("%d/%d", st.ScatterDone, st.ScatterN)
 			}
 		} else {
 			total := max(g.Total, len(g.Steps))
 			ended := len(g.Steps) - g.ByStatus["running"] - g.ByStatus["waiting"]
-			prog = fmt.Sprintf(" %d/%d", ended, total)
-			for _, st := range []string{"running", "waiting", "failed", "skipped", "cancelled"} {
+			r.prog = fmt.Sprintf("%d/%d", ended, total)
+			r.counts = g.ByStatus
+			for _, st := range breakdown {
 				if n := g.ByStatus[st]; n > 0 {
-					prog += fmt.Sprintf(" · %d %s", n, st)
+					slotW[st] = max(slotW[st], len(fmt.Sprintf("%d %s", n, st)))
 				}
 			}
 		}
-		line := fmt.Sprintf(" %s%s %s", trunc(path, width-16), prog, dim.Render(m.elapsed(g.Start, g.End)))
-		out = append(out, colored(status, statusIcon[status])+line)
+		pathW = max(pathW, lipgloss.Width(r.path))
+		progW = max(progW, len(r.prog))
+		elW = max(elW, len(r.elapsed))
+		rows = append(rows, r)
+	}
+	pathW = min(pathW, max(12, width-2-progW-elW-4)) // the path wins over the counts
+	var out []string
+	for _, r := range rows {
+		line := colored(r.status, statusIcon[r.status]) + " " + padR(r.path, pathW) +
+			"  " + padL(r.prog, progW) + "  " + dim.Render(padL(r.elapsed, elW))
+		var slots []string
+		for _, st := range breakdown {
+			if slotW[st] == 0 {
+				continue
+			}
+			text := ""
+			if n := r.counts[st]; n > 0 {
+				text = fmt.Sprintf("%d %s", n, st)
+			}
+			slots = append(slots, colored(st, padR(text, slotW[st])))
+		}
+		if len(slots) > 0 {
+			line += "   " + strings.Join(slots, "  ")
+		}
+		out = append(out, line)
 	}
 	return out
 }
@@ -943,12 +977,15 @@ func (m Model) columnHeader(c cols) (string, []hit) {
 	}
 	lw := 6
 	if foldable {
-		label, open := "▾ unfold all", true
+		// the arrow and "fold" keep their places as the toggle flips:
+		// "▾ unfold all" / "▸   fold all"
+		arrow, word, open := "▾", "unfold", true
 		if allOpen {
-			label, open = "▸ fold all", false
+			arrow, word, open = "▸", "fold", false
 		}
-		if c.label < 20 {
-			label = strings.TrimSuffix(label, " all")
+		label := arrow + " " + padL(word, len("unfold"))
+		if c.label >= 20 {
+			label += " all"
 		}
 		s.add(button(label), func(m *Model) { m.setOpen(open) })
 		lw += lipgloss.Width(label)
