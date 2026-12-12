@@ -6,6 +6,7 @@ package state
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -86,13 +87,38 @@ type State struct {
 	Tasks                             map[string]*Task
 	TaskOrder                         []string
 	Executed, Cached, Failed, Retries int
-	StepsTotal, StepsDone             int            // every step run (scatter jobs count separately)
-	workflowSteps                     map[string]int // steps per (sub-)workflow, by path without scatter indices
+	StepsTotal, StepsDone             int                 // every step run (scatter jobs count separately)
+	workflowSteps                     map[string]int      // steps per (sub-)workflow, by path without scatter indices
+	producers                         map[string]string   // output file path -> the task (work dir) that made it
+	consumers                         map[string][]string // input file path -> the tasks that read it
 }
 
 // New is the empty state.
 func New() *State {
-	return &State{Steps: map[string]*Step{}, Tasks: map[string]*Task{}, workflowSteps: map[string]int{}}
+	return &State{Steps: map[string]*Step{}, Tasks: map[string]*Task{}, workflowSteps: map[string]int{},
+		producers: map[string]string{}, consumers: map[string][]string{}}
+}
+
+// Producer is the task whose output is the file at `path` (or, for a file
+// inside an output directory, that directory's task), or nil: a workflow
+// input, or made before this run (a resumed run's cached tasks report their
+// outputs too).
+func (s *State) Producer(path string) *Task {
+	for p := path; p != "" && p != "/" && p != "."; p = filepath.Dir(p) {
+		if wd, ok := s.producers[p]; ok {
+			return s.Tasks[wd]
+		}
+	}
+	return nil
+}
+
+// Consumers are the tasks that took the file at `path` as an input.
+func (s *State) Consumers(path string) []*Task {
+	var out []*Task
+	for _, wd := range s.consumers[path] {
+		out = append(out, s.Tasks[wd])
+	}
+	return out
 }
 
 func str(d map[string]any, k string) string {
@@ -221,8 +247,15 @@ func (s *State) Apply(ev fleur.Event) {
 			t.Resources.RAM, t.Resources.TimeLimit = int64(ram), int64(tl)
 		}
 		t.Inputs = files(d["inputs"])
+		for _, f := range t.Inputs {
+			s.consumers[f.Path] = append(s.consumers[f.Path], t.Workdir)
+		}
 	case "task-outputs":
-		s.task(str(d, "workdir")).Outputs = files(d["outputs"])
+		t := s.task(str(d, "workdir"))
+		t.Outputs = files(d["outputs"])
+		for _, f := range t.Outputs {
+			s.producers[f.Path] = t.Workdir
+		}
 	case "task-submitted":
 		t := s.task(str(d, "workdir"))
 		t.JobID, t.Status = str(d, "job-id"), "queued"
@@ -264,7 +297,9 @@ func (s *State) Apply(ev fleur.Event) {
 			rss, _ := num(u, "max-rss-kib")
 			t.Usage.MaxRSSKiB = int64(rss)
 		}
-		s.Executed++
+		if ok { // executed = ran and succeeded, as the engine and the CLI count
+			s.Executed++
+		}
 	case "task-cached":
 		t := s.task(str(d, "workdir"))
 		t.Label, t.Status, t.Start, t.End = str(d, "step"), "cached", ev.T, ev.T

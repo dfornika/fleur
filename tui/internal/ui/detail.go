@@ -151,6 +151,9 @@ func sizeStr(b int64) string {
 func (m Model) tabBar(t *state.Task) (string, []hit) {
 	var s spans
 	cur := m.curTab(t)
+	if len(m.back) > 0 {
+		s.add(button("← back")+"  ", func(m *Model) { m.goBack() })
+	}
 	for i, tb := range tabs {
 		s.add(option(tb.name, i == cur), func(m *Model) { m.tab = i })
 	}
@@ -161,8 +164,20 @@ func (m Model) tabBar(t *state.Task) (string, []hit) {
 }
 
 // overview is the selected task at a glance.
-func (m Model) overview(t *state.Task, width int) []string {
-	var out []string
+//
+// Each input made by another task of the run links to it ("↳ from
+// per_sample/1/trim"), each output to its first reader; links maps a line
+// to the work dir of the task it opens.
+func (m Model) overview(t *state.Task, width int) (out []string, links map[int]string) {
+	links = map[int]string{}
+	link := func(prefix string, to *state.Task, more int) {
+		v := dim.Render("↳ "+prefix+" ") + linkSty.Render(to.Name())
+		if more > 0 {
+			v += dim.Render(fmt.Sprintf(" +%d more", more))
+		}
+		links[len(out)] = to.Workdir
+		out = append(out, dim.Render(fmt.Sprintf("%-9s", ""))+truncANSI(v, max(10, width-9)))
+	}
 	const keyW = 9
 	row := func(k, v string) { // wrapped lines stay in the value column
 		for i, l := range strings.Split(ansi.Hardwrap(v, max(10, width-keyW), true), "\n") {
@@ -222,7 +237,7 @@ func (m Model) overview(t *state.Task, width int) []string {
 		row("job", t.JobID)
 	}
 	row("work dir", t.Workdir)
-	files := func(k string, fs []state.File) {
+	files := func(k string, fs []state.File, input bool) {
 		if len(fs) == 0 {
 			row(k, dim.Render("–"))
 			return
@@ -245,13 +260,53 @@ func (m Model) overview(t *state.Task, width int) []string {
 			} else {
 				row("", v)
 			}
+			if input {
+				if p := m.st.Producer(f.Path); p != nil && p != t {
+					link("from", p, 0)
+				}
+			} else if cs := m.st.Consumers(f.Path); len(cs) > 0 {
+				link("read by", cs[0], len(cs)-1)
+			}
 		}
 	}
-	files("inputs", append([]state.File(nil), t.Inputs...))
+	files("inputs", append([]state.File(nil), t.Inputs...), true)
 	if t.Status == "succeeded" || t.Status == "cached" || len(t.Outputs) > 0 {
-		files("outputs", append([]state.File(nil), t.Outputs...))
+		files("outputs", append([]state.File(nil), t.Outputs...), false)
 	}
-	return out
+	return out, links
+}
+
+var linkSty = lipgloss.NewStyle().Foreground(lipgloss.Color("4")).Underline(true)
+
+// jumpTo selects the task in work dir `wd` (from a link), remembering the
+// current selection for back: its group unfolds, and a filter or search
+// that would hide it is cleared.
+func (m *Model) jumpTo(wd string) {
+	t := m.st.Tasks[wd]
+	if t == nil {
+		return
+	}
+	m.back = append(m.back, m.selKey)
+	m.free = false
+	for _, g := range m.groups() {
+		for _, gt := range g.Tasks {
+			if gt == t {
+				m.open[g.Key] = true
+				if !m.shows(g, t) {
+					m.filter, m.query = 0, ""
+				}
+			}
+		}
+	}
+	m.selKey = "t:" + wd
+}
+
+// goBack returns to the selection before the last jump.
+func (m *Model) goBack() {
+	if n := len(m.back); n > 0 {
+		m.selKey, m.back = m.back[n-1], m.back[:n-1]
+		m.free = false
+	}
 }
 
 // detailPane renders the tabs and the current tab's content, `rows` lines
@@ -263,11 +318,24 @@ func (m Model) detailPane(width, rows int) string {
 	if t == nil {
 		return bar + "\n" + dim.Render("(no task selected)")
 	}
+	lines, start, end, _ := m.detailView(t, width, rows)
+	if start > 0 || end < len(lines) {
+		bar += dim.Render(fmt.Sprintf("   %d–%d of %d · scroll", start+1, end, len(lines)))
+	}
+	shown := lines[start:end]
+	for i, l := range shown {
+		shown[i] = truncANSI(l, width)
+	}
+	return bar + "\n" + strings.Join(shown, "\n")
+}
+
+// detailView is the current tab's content as lines, the range shown in
+// `rows` lines, and the overview's links (by line).
+func (m Model) detailView(t *state.Task, width, rows int) (lines []string, start, end int, links map[int]string) {
 	tab := tabs[m.curTab(t)]
-	var lines []string
 	switch {
 	case tab.name == "overview":
-		lines = m.overview(t, width)
+		lines, links = m.overview(t, width)
 	case m.textFor != m.detailKey():
 		lines = []string{dim.Render("…")}
 	case m.missing != "":
@@ -288,17 +356,9 @@ func (m Model) detailPane(width, rows int) string {
 	lines = wrapped
 	n := len(lines)
 	sc := min(m.scroll, max(0, n-rows))
-	start := sc
+	start = sc
 	if tab.tail {
 		start = max(0, n-rows-sc)
 	}
-	end := min(n, start+rows)
-	if start > 0 || end < n {
-		bar += dim.Render(fmt.Sprintf("   %d–%d of %d · scroll", start+1, end, n))
-	}
-	shown := lines[start:end]
-	for i, l := range shown {
-		shown[i] = truncANSI(l, width)
-	}
-	return bar + "\n" + strings.Join(shown, "\n")
+	return lines, start, min(n, start+rows), links
 }

@@ -222,7 +222,9 @@
                            (:job-id d) (assoc :job-id (:job-id d))
                            (:reason d) (assoc :reason (kw (:reason d)))
                            (:usage d) (assoc :usage (:usage d))))
-            (update-in [:counts :tasks-executed] inc)))
+            ;; executed = ran and succeeded, as the engine counts it (and the
+            ;; CLI summary prints); failed attempts count as retries/failures
+            (cond-> ok? (update-in [:counts :tasks-executed] inc))))
 
       "task-cached"
       (-> state

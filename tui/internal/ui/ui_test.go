@@ -346,3 +346,67 @@ func TestDetailPane(t *testing.T) {
 		t.Errorf("a missing file says so:\n%s", out)
 	}
 }
+
+func TestTraceLinks(t *testing.T) {
+	st := state.New()
+	out := "/w/trim/out/s1.trim.txt"
+	for i, ev := range []fleur.Event{
+		{Event: "task-start", Data: map[string]any{"step": "trim", "workdir": "/w/trim"}},
+		{Event: "task-done", Data: map[string]any{"workdir": "/w/trim", "exit": 0.0, "success?": true}},
+		{Event: "task-outputs", Data: map[string]any{"workdir": "/w/trim",
+			"outputs": []any{map[string]any{"param": "out", "class": "File", "path": out, "size": 10.0}}}},
+		{Event: "task-start", Data: map[string]any{"step": "align", "workdir": "/w/align",
+			"inputs": []any{map[string]any{"param": "reads", "class": "File", "path": out, "size": 10.0}}}},
+		{Event: "task-done", Data: map[string]any{"workdir": "/w/align", "exit": 0.0, "success?": true}},
+	} {
+		ev.Seq, ev.T = int64(i+1), int64(1000*(i+1))
+		st.Apply(ev)
+	}
+	if st.Executed != 2 || st.Producer(out) != st.Tasks["/w/trim"] || len(st.Consumers(out)) != 1 {
+		t.Fatalf("state: executed %d, producer %v", st.Executed, st.Producer(out))
+	}
+	m := New(fleur.Run{Name: "t"}, nil, st)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	m = next.(Model)
+	m.selKey = "t:/w/align"
+	if out := plain(m); !strings.Contains(out, "↳ from trim") {
+		t.Fatalf("an input links to its producer:\n%s", out)
+	}
+	// click the link line
+	l := m.layout()
+	lines, start, _, links := m.detailView(m.selected(), l.inner, l.detailRows)
+	y := -1
+	for i := range lines {
+		if links[i] == "/w/trim" {
+			y = l.detailTop + 2 + i - start
+		}
+	}
+	m = clickAt(m, 20, y)
+	if m.selected().Label != "trim" || !strings.Contains(plain(m), "↳ read by align") {
+		t.Fatalf("the link selects the producer, whose output links to its reader:\n%s", plain(m))
+	}
+	if !strings.Contains(plain(m), "← back") {
+		t.Error("after a jump the tab bar offers back")
+	}
+	m = press(m, "b")
+	if m.selected().Label != "align" || len(m.back) != 0 {
+		t.Errorf("back returns to align (selected %s)", m.selected().Label)
+	}
+}
+
+func TestExecutedCountsSuccesses(t *testing.T) {
+	st := state.New()
+	for i, ev := range []fleur.Event{
+		{Event: "task-start", Data: map[string]any{"step": "a", "workdir": "/w/1", "attempt": 1.0}},
+		{Event: "task-done", Data: map[string]any{"workdir": "/w/1", "exit": 75.0, "success?": false}},
+		{Event: "task-retry", Data: map[string]any{"workdir": "/w/1", "exit": 75.0, "max-attempts": 3.0}},
+		{Event: "task-start", Data: map[string]any{"step": "a", "workdir": "/w/2", "attempt": 2.0}},
+		{Event: "task-done", Data: map[string]any{"workdir": "/w/2", "exit": 0.0, "success?": true}},
+	} {
+		ev.Seq, ev.T = int64(i+1), int64(1000*(i+1))
+		st.Apply(ev)
+	}
+	if st.Executed != 1 || st.Retries != 1 {
+		t.Errorf("executed %d, retries %d; want 1 and 1", st.Executed, st.Retries)
+	}
+}

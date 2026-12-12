@@ -25,7 +25,10 @@ the keys brings it back into view.
 The detail pane shows the selected task in tabs (click one, or `1`–`6`):
 **overview** (status, exit code, attempt, retry/failure reason, measured
 usage, the cores/RAM/time limit it asked for, SLURM job id, work dir, and
-its input and output files with sizes and full paths), **command**
+its input and output files with sizes and full paths: an input made by
+another task links to it, `↳ from per_sample/1/trim (sample002)`, and an
+output to the tasks that read it, `↳ read by per_sample/4/align +8 more`;
+click a link to select that task, `← back` (or `b`) to return), **command**
 (`.command.sh`), **stdout** / **stderr** / **log** (`.command.out` /
 `.command.err` / `.command.log`, following the end until scrolled back),
 and **files** (the work dir and `out/`, two levels deep, with sizes). A
@@ -82,7 +85,7 @@ captures the mouse, so select text in the terminal with shift+drag.)
 Keys: `↑/↓` or `j/k` select, `PgUp/PgDn` (`ctrl+u/d`) by 10, `g/G`
 first/last, `enter`/`space` fold or unfold a group, `→/←` (`l/h`) unfold /
 fold (from a task, onto its group), `+`/`-` unfold / fold all, `f` filter,
-`/` search, `t` group by step / by sample, `1`–`6` detail tab,
+`/` search, `t` group by step / by sample, `1`–`6` detail tab, `b` back (after following a link),
 `c` cancel the run (live; asks to confirm), `q` quit.
 
 ## Layout
