@@ -120,7 +120,8 @@ everything that did not change:
 
 ```clojure
 (api/failed h)                  ; the failed tasks, navigable
-(def t (api/task h "count"))    ; one task: a step name, path or label ("stats/2")
+(def t (api/task h "count"))    ; one task: a step name, path or label ("stats/2"),
+                                ; tag ("sampleC") or step:tag ("stats:sampleC")
 (:exit t)
 (api/shell-cmd t)               ;=> "bash /…/work/ab/cdef…/.command.run"  (rerun by hand)
 

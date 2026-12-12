@@ -142,16 +142,34 @@
            (catch Throwable _ nil))
       (.name ^Enum x)))
 
+(def fleur-namespace
+  "The namespace URI of Fleur's CWL extension fields (`$namespaces: {fleur:
+   https://github.com/dfornika/fleur#}`), e.g. `fleur:tag` on a step."
+  "https://github.com/dfornika/fleur#")
+
+(defn- fleur-extensions
+  "A cwljava object's extension fields in Fleur's namespace, as `:fleur/<name>`
+   keys (other vendors' extensions are dropped)."
+  [b]
+  (into {}
+        (keep (fn [[k v]]
+                (let [k (str k)]
+                  (when (.startsWith k fleur-namespace)
+                    [(keyword "fleur" (subs k (count fleur-namespace))) (java->clj v)]))))
+        (some-> (:extensionFields b) (as-> m (when (instance? java.util.Map m) m)))))
+
 (defn- bean->clj
   "Convert a cwljava object to a map: drop Java/loader plumbing, prune keys whose
-   value is absent (so Fleur's binding defaults apply), and rename the generated
-   `class_` field back to the CWL `class`."
+   value is absent (so Fleur's binding defaults apply), rename the generated
+   `class_` field back to the CWL `class`, and keep Fleur's own extension
+   fields (`fleur:tag` -> `:fleur/tag`)."
   [x]
-  (let [m (reduce (fn [m [k v]]
+  (let [b (bean x)
+        m (reduce (fn [m [k v]]
                     (let [cv (java->clj v)]
                       (if (nil? cv) m (assoc m k cv))))
-                  {}
-                  (dissoc (bean x) :class :loadingOptions :extensionFields))]
+                  (fleur-extensions b)
+                  (dissoc b :class :loadingOptions :extensionFields))]
     (if (contains? m :class_)
       (-> m (assoc :class (:class_ m)) (dissoc :class_))
       m)))

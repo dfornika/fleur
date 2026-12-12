@@ -23,7 +23,7 @@ func Snapshot(run fleur.Run, st *state.State, o SnapshotOptions) string {
 	m.width, m.height, m.now, m.modeLabel = o.Width, o.Height, o.Now, o.Mode
 	m.sel = len(st.TaskOrder) - 1
 	for i, wd := range st.TaskOrder {
-		if st.Tasks[wd].Label == o.Select {
+		if t := st.Tasks[wd]; t.Label == o.Select || t.Tag == o.Select || t.Name() == o.Select {
 			m.sel = i
 		}
 	}

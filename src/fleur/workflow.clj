@@ -334,6 +334,30 @@
       (seq hints) (assoc :hints hints))))
 
 ;;; ---------------------------------------------------------------------------
+;;; Task tags (Fleur extension `fleur:tag` on a step)
+;;; ---------------------------------------------------------------------------
+
+(defn- with-tag
+  "`opts` carrying the step's evaluated `fleur:tag` (`:fleur/tag`) for the
+   tasks it runs (nested sub-workflow tasks inherit it unless an inner step
+   has its own). The expression sees the step's input object `job`, as `when`
+   does. A failing or null tag is dropped with a warning: tags are display
+   only."
+  [opts step-name tag-expr job js?]
+  (if (nil? tag-expr)
+    opts
+    (let [v (try (expr/evaluate tag-expr {:inputs job :self nil :runtime {}} {:js? js?})
+                 (catch Exception e
+                   (log/config-warning! {:step step-name
+                                         :message (str step-name ": tag " (pr-str tag-expr)
+                                                       " failed: " (ex-message e))})
+                   nil))
+          v (cond (nil? v) nil
+                  (string? v) (when-not (str/blank? v) v)
+                  :else (expr/py-json-dumps v))]
+      (if v (assoc opts :fleur/tag v) opts))))
+
+;;; ---------------------------------------------------------------------------
 ;;; Conditional execution (CWL Workflow.yml "Conditional execution")
 ;;; ---------------------------------------------------------------------------
 
@@ -421,7 +445,7 @@
    scattered input's `valueFrom` sees `self` = its element) and its `when` guard
    evaluated; skipped jobs contribute null to the output arrays. Job `i` runs
    with task path `<step path>/i`, so identical jobs get distinct work dirs."
-  [tool base-job {:keys [step path scatter method out-ids in-specs when-expr js? opts]}]
+  [tool base-job {:keys [step path scatter method out-ids in-specs when-expr tag-expr js? opts]}]
   (let [arrays (map #(get base-job %) scatter)
         run (engine/run-context opts)
         key (str/join "/" path)]
@@ -451,7 +475,9 @@
                            (let [job (apply-value-from in-specs node js?)
                                  out (if (passes-when? when-expr job js?)
                                        (:boundOutputs (process/run tool (restrict-job tool job)
-                                                                   (assoc opts :task-path (conj path i))))
+                                                                   (-> opts
+                                                                       (assoc :task-path (conj path i))
+                                                                       (with-tag step tag-expr job js?))))
                                        (skipped-outputs out-ids))]
                              (log/scatter-progress! {:step step :path key :done (swap! done inc) :n n})
                              out))))
@@ -495,13 +521,16 @@
                                                  :out-ids (:out step)
                                                  :in-specs (:in step)
                                                  :when-expr (:when step)
+                                                 :tag-expr (:fleur/tag step)
                                                  :js? js?
                                                  :opts step-opts})
                          skipped?
                          [(skipped-outputs (:out step)) nil]
 
                          :else
-                         [(:boundOutputs (process/run tool (restrict-job tool job) step-opts)) nil])]
+                         [(:boundOutputs (process/run tool (restrict-job tool job)
+                                                      (with-tag step-opts step-name (:fleur/tag step) job js?)))
+                          nil])]
     (if skipped?
       (log/step-skipped! {:step step-name :path key})
       (log/step-done! (cond-> {:step step-name :path key :run-msecs (log/msecs-since t0)}

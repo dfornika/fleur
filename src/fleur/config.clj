@@ -29,7 +29,7 @@
      retry:     {maxRetries, retryOn, memoryFactor, timeFactor, maxMemory,
                  maxTime}
      steps:     {<glob>: {cpus, mem, time, gpus, partition, account, qos,
-                          clusterOptions, maxRetries, retryOn}}
+                          clusterOptions, maxRetries, retryOn, tag}}
      profiles:  {<name>: <any of the above>}
 
    `load` reads, merges and validates; it returns the *normalized* config:
@@ -166,7 +166,7 @@
 (def ^:private step-schema
   {:cpus :pos-int :mem :size :time :duration :gpus :nat-int
    :partition :string :account :string :qos :string :clusterOptions :args
-   :maxRetries :nat-int :retryOn :retry-on})
+   :maxRetries :nat-int :retryOn :retry-on :tag :string})
 
 (def ^:private section-schema
   {:executor  (one-of "local" "slurm")
@@ -425,31 +425,41 @@
 
 (defn step-candidates
   "The names a task can be matched by: its step path without scatter indices
-   (`outer/inner`), the innermost step name, and the task label."
-  [label path]
-  (let [steps (filterv string? path)]
-    (->> [(when (seq steps) (str/join "/" steps)) (peek steps) label]
-         (remove nil?)
-         distinct)))
+   (`outer/inner`), the innermost step name, and the task label; with a `tag`
+   (`fleur:tag`) also the tag itself and `<step>:<tag>` for the step path and
+   the innermost step name (e.g. `align:sampleA`)."
+  ([label path] (step-candidates label path nil))
+  ([label path tag]
+   (let [steps (filterv string? path)
+         full (when (seq steps) (str/join "/" steps))]
+     (->> (concat [full (peek steps) label]
+                  (when-not (str/blank? tag)
+                    [tag
+                     (when full (str full ":" tag))
+                     (when (peek steps) (str (peek steps) ":" tag))]))
+          (remove nil?)
+          distinct))))
 
 (defn step-settings
-  "The merged `steps` settings that apply to a task with `label` and `path`
-   (see `fleur.task`): every glob matching one of `step-candidates`, merged in
-   config order (later globs win)."
-  [cfg label path]
-  (let [cands (step-candidates label path)]
-    (reduce (fn [acc [glob settings]]
-              (let [re (glob->regex glob)]
-                (if (some #(re-matches re %) cands) (merge acc settings) acc)))
-            {}
-            (:steps cfg))))
+  "The merged `steps` settings that apply to a task with `label`, `path` and
+   optional `tag` (see `fleur.task`): every glob matching one of
+   `step-candidates`, merged in config order (later globs win)."
+  ([cfg label path] (step-settings cfg label path nil))
+  ([cfg label path tag]
+   (let [cands (step-candidates label path tag)]
+     (reduce (fn [acc [glob settings]]
+               (let [re (glob->regex glob)]
+                 (if (some #(re-matches re %) cands) (merge acc settings) acc)))
+             {}
+             (:steps cfg)))))
 
 (defn step-matches?
-  "Does any of the step `globs` match a task with `label` and `path` (see
-   `step-candidates`)?"
-  [globs label path]
-  (let [cands (step-candidates label path)]
-    (boolean (some (fn [g] (let [re (glob->regex g)] (some #(re-matches re %) cands))) globs))))
+  "Does any of the step `globs` match a task with `label`, `path` and optional
+   `tag` (see `step-candidates`)?"
+  ([globs label path] (step-matches? globs label path nil))
+  ([globs label path tag]
+   (let [cands (step-candidates label path tag)]
+     (boolean (some (fn [g] (let [re (glob->regex g)] (some #(re-matches re %) cands))) globs)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Retry policy

@@ -37,6 +37,7 @@
             [fleur.events :as events]
             [fleur.history :as hist]
             [fleur.inputs :as in]
+            [fleur.log :as log]
             [fleur.process :as process]
             [fleur.workdir :as wd])
   (:import [java.io File]
@@ -499,14 +500,15 @@
 (defn tasks
   "The task views of a run (navigable, see `task-view`), in start order; with
    `ref`, those matching it: a step glob as in the config's `steps` (the step
-   path `outer/inner`, the innermost step name, or the task label such as
-   `stats/2`; `*` and `?` work)."
+   path `outer/inner`, the innermost step name, the task label such as
+   `stats/2`, the task's tag such as `sampleA`, or `step:tag` such as
+   `stats:sampleA`; `*` and `?` work)."
   ([h] (tasks h nil))
   ([h ref]
    (let [st (state h)]
      (vec (for [dir (:task-order st)
                 :let [t (get-in st [:tasks dir])]
-                :when (or (nil? ref) (config/step-matches? [(str ref)] (:label t) (:path t)))]
+                :when (or (nil? ref) (config/step-matches? [(str ref)] (:label t) (:path t) (:tag t)))]
             (task-view st dir))))))
 
 (defn failed
@@ -524,10 +526,10 @@
     (case (count by-path)
       1 (first by-path)
       0 (throw (ex-info (str "no task matches " (pr-str ref) "; tasks: "
-                             (str/join ", " (distinct (map :label (tasks h)))))
+                             (str/join ", " (distinct (map #(log/task-name (:label %) (:tag %)) (tasks h)))))
                         {:ref ref}))
       (throw (ex-info (str (count by-path) " tasks match " (pr-str ref) ": "
-                           (str/join ", " (map :label by-path)))
+                           (str/join ", " (map #(log/task-name (:label %) (:tag %)) by-path)))
                       {:ref ref :labels (mapv :label by-path)})))))
 
 (defn shell-cmd
