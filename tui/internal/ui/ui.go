@@ -34,6 +34,10 @@ type Model struct {
 	searching     bool            // typing the query
 	stderr        string          // tail of the selected task's stderr
 	stderrFor     string          // the work dir it belongs to
+	taskTop       int             // first task row shown
+	free          bool            // the wheel scrolled the task list away from the selection
+	stepTop       int             // first step shown
+	errBack       int             // stderr scrolled back this many lines from its end
 	width, height int
 	confirmCancel bool
 	disconnected  bool
@@ -243,8 +247,15 @@ func (m Model) selected() *state.Task {
 	return best
 }
 
-// Update handles keys, events, the clock and file reads.
+// Update handles keys, mouse, events, the clock and file reads.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	nm := next.(Model)
+	nm.taskTop, _ = nm.window(nm.rows(), nm.layout().taskRows) // keep the view where it is
+	return nm, cmd
+}
+
+func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -285,6 +296,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		m.free = false // keys move the selection: the list follows it
 		rows := m.rows()
 		i := m.cursor(rows)
 		var cur row
@@ -324,16 +336,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.selKey = "g:" + cur.g.Key
 			}
 		case "+", "=":
-			for _, g := range m.groups() {
-				m.open[g.Key] = true
-			}
+			m.setOpen(true)
 		case "-":
-			for _, g := range m.groups() {
-				m.open[g.Key] = false
-			}
-			if cur.g != nil && cur.g.Fold() {
-				m.selKey = "g:" + cur.g.Key
-			}
+			m.setOpen(false)
 		case "f":
 			m.filter = (m.filter + 1) % len(filters)
 		case "t":
@@ -361,16 +366,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case tea.MouseWheelMsg:
-		rows := m.rows()
-		i := m.cursor(rows)
-		switch msg.Mouse().Button {
+		switch mm := msg.Mouse(); mm.Button {
 		case tea.MouseWheelDown:
-			m.selectRow(rows, min(len(rows)-1, i+3))
+			m.wheel(mm.Y, 3)
 		case tea.MouseWheelUp:
-			m.selectRow(rows, max(0, i-3))
-		}
-		if t := m.selected(); t != nil {
-			return m, m.stderrTail(t.Workdir)
+			m.wheel(mm.Y, -3)
 		}
 	case eventMsg:
 		m.st.Apply(fleur.Event(msg))
@@ -388,6 +388,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Batch(cmds...)
 	case stderrMsg:
+		if msg.workdir != m.stderrFor {
+			m.errBack = 0 // another task: start at its end
+		}
 		m.stderr, m.stderrFor = msg.text, msg.workdir
 	case statusMsg:
 		m.status = string(msg)
@@ -494,12 +497,51 @@ func (m Model) header() string {
 	return out
 }
 
-func (m Model) steps(width int) string {
-	var b strings.Builder
-	b.WriteString(head.Render("Steps") + "\n")
-	if len(m.st.StepOrder) == 0 {
-		b.WriteString(dim.Render("(no workflow steps)"))
+// padR fits styled text to exactly w cells, left-aligned.
+func padR(s string, w int) string {
+	if w <= 0 {
+		return ""
 	}
+	s = truncANSI(s, w)
+	return s + strings.Repeat(" ", max(0, w-lipgloss.Width(s)))
+}
+
+// padL fits styled text to exactly w cells, right-aligned.
+func padL(s string, w int) string {
+	if w <= 0 {
+		return ""
+	}
+	s = truncANSI(s, w)
+	return strings.Repeat(" ", max(0, w-lipgloss.Width(s))) + s
+}
+
+// fit makes a pane body exactly n lines of at most w cells, so panes keep
+// their size whatever they show (and long lines never wrap).
+func fit(s string, n, w int) string {
+	lines := strings.Split(s, "\n")
+	if len(lines) > n {
+		lines = lines[:n]
+	}
+	for i, l := range lines {
+		lines[i] = truncANSI(l, w)
+	}
+	for len(lines) < n {
+		lines = append(lines, "")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// scrollNote is a pane title's "rows 1–20 of 140" when not everything fits.
+func scrollNote(start, end, n int) string {
+	if end-start >= n {
+		return ""
+	}
+	return dim.Render(fmt.Sprintf("   %d–%d of %d · scroll for more", start+1, end, n))
+}
+
+// stepLines are the steps pane's rows, one per step group.
+func (m Model) stepLines(width int) []string {
+	var out []string
 	// a step of a scattered sub-workflow runs once per scatter job: one row
 	// per step, with its runs counted ("per_sample/qc 31/40 · 8 running")
 	for _, g := range m.st.StepGroups() {
@@ -520,11 +562,26 @@ func (m Model) steps(width int) string {
 				}
 			}
 		}
-		line := fmt.Sprintf("%s %s%s %s", statusIcon[status], trunc(path, width-16), prog,
-			dim.Render(m.elapsed(g.Start, g.End)))
-		b.WriteString(colored(status, statusIcon[status]) + line[len(statusIcon[status]):] + "\n")
+		line := fmt.Sprintf(" %s%s %s", trunc(path, width-16), prog, dim.Render(m.elapsed(g.Start, g.End)))
+		out = append(out, colored(status, statusIcon[status])+line)
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return out
+}
+
+// stepWindow is the range of steps shown in `rows` lines.
+func (m Model) stepWindow(n, rows int) (start, end int) {
+	start = max(0, min(m.stepTop, n-rows))
+	return start, min(n, start+rows)
+}
+
+func (m Model) steps(width, rows int) string {
+	lines := m.stepLines(width)
+	start, end := m.stepWindow(len(lines), rows)
+	t := head.Render("Steps") + scrollNote(start, end, len(lines))
+	if len(lines) == 0 {
+		return t + "\n" + dim.Render("(no workflow steps)")
+	}
+	return t + "\n" + strings.Join(lines[start:end], "\n")
 }
 
 // chainView renders a sample's steps: "✓ qc  – trim  ● align  ◌ call 1/3  · merge".
@@ -557,41 +614,103 @@ func truncANSI(s string, n int) string {
 	return ansi.Truncate(s, max(0, n-1), "…")
 }
 
-// groupSummary counts a group's tasks by status: "✗ 1  ● 8  ◌ 12  ✓ 579".
-func groupSummary(g *state.TaskGroup, plain bool) string {
-	var parts []string
-	for _, st := range []string{"failed", "running", "submitted", "queued", "retried", "cancelled", "succeeded", "cached"} {
-		n := g.Count[st]
-		if n == 0 {
+// summaryStatuses are the statuses a group header counts, in order.
+var summaryStatuses = []string{"failed", "running", "submitted", "queued", "retried", "cancelled", "succeeded", "cached"}
+
+// groupCols aligns the step group headers shown: their names padded to
+// the longest, then one slot per status any of them counts, as wide as its
+// widest count, so the counts line up down the list.
+type groupCols struct {
+	name  int
+	slots []slot
+}
+
+type slot struct {
+	status string
+	w      int
+}
+
+func groupColumns(rows []row) groupCols {
+	var gc groupCols
+	widths := map[string]int{}
+	for _, r := range rows {
+		if r.t != nil || r.g.Chain != nil || !r.g.Fold() {
 			continue
 		}
-		p := fmt.Sprintf("%s %d", statusIcon[st], n)
+		gc.name = max(gc.name, lipgloss.Width(r.g.Name))
+		for _, st := range summaryStatuses {
+			if n := r.g.Count[st]; n > 0 {
+				widths[st] = max(widths[st], lipgloss.Width(fmt.Sprintf("%s %d", statusIcon[st], n)))
+			}
+		}
+	}
+	for _, st := range summaryStatuses {
+		if w := widths[st]; w > 0 {
+			gc.slots = append(gc.slots, slot{st, w})
+		}
+	}
+	return gc
+}
+
+// groupSummary counts a group's tasks by status in the aligned slots:
+// "✗ 1  ● 8   ◌ 12  ✓ 579" (a status with no tasks leaves its slot blank).
+func groupSummary(g *state.TaskGroup, gc groupCols, plain bool) string {
+	var parts []string
+	for _, sl := range gc.slots {
+		p := ""
+		if n := g.Count[sl.status]; n > 0 {
+			p = fmt.Sprintf("%s %d", statusIcon[sl.status], n)
+		}
+		p = padR(p, sl.w)
 		if !plain {
-			p = colored(st, p)
+			p = colored(sl.status, p)
 		}
 		parts = append(parts, p)
 	}
-	return strings.Join(parts, "  ")
+	return strings.TrimRight(strings.Join(parts, "  "), " ")
 }
 
 // Rows of the tasks pane above the list: title, toolbar, column header.
 const tasksChrome = 3
 
 // window is the range of rows shown when the list has `height` lines
-// (including the column header), keeping the selection in view.
+// (including the column header). The view stays where it was (taskTop)
+// and, unless the user scrolled it away with the wheel, moves just enough
+// to keep the selection in view.
 func (m Model) window(rows []row, height int) (start, end int) {
 	visible := max(1, height-1)
-	cur := m.cursor(rows)
-	if cur >= visible {
-		start = cur - visible + 1
+	start = m.taskTop
+	if !m.free {
+		cur := m.cursor(rows)
+		if cur < start {
+			start = cur
+		}
+		if cur >= start+visible {
+			start = cur - visible + 1
+		}
 	}
+	start = max(0, min(start, len(rows)-visible))
 	return start, min(len(rows), start+visible)
 }
 
-// hit is a clickable span of the toolbar.
+// hit is a clickable span of a line.
 type hit struct {
 	x0, x1 int // [x0, x1) in cells from the pane's left edge
 	act    func(m *Model)
+}
+
+// spans builds a line from pieces, some clickable.
+type spans struct {
+	b    strings.Builder
+	hits []hit
+}
+
+func (s *spans) add(text string, act func(m *Model)) {
+	x := lipgloss.Width(s.b.String())
+	s.b.WriteString(text)
+	if act != nil {
+		s.hits = append(s.hits, hit{x, x + lipgloss.Width(text), act})
+	}
 }
 
 const searchW = 20 // the search box's text width
@@ -599,15 +718,7 @@ const searchW = 20 // the search box's text width
 // toolbar is the line under the Tasks title: the search box, the grouping
 // and the status filter, all clickable (hits gives where).
 func (m Model) toolbar() (string, []hit) {
-	var b strings.Builder
-	var hits []hit
-	add := func(s string, act func(m *Model)) {
-		x := lipgloss.Width(b.String())
-		b.WriteString(s)
-		if act != nil {
-			hits = append(hits, hit{x, x + lipgloss.Width(s), act})
-		}
-	}
+	var s spans
 	// search box
 	text := m.query
 	if m.searching {
@@ -627,27 +738,47 @@ func (m Model) toolbar() (string, []hit) {
 	if m.searching {
 		brk = title
 	}
-	add("Search "+brk.Render("[")+field+brk.Render("]"), func(m *Model) { m.searching = true })
+	s.add("Search "+brk.Render("[")+field+brk.Render("]"), func(m *Model) { m.searching = true })
 	if m.query != "" {
-		add(" ✕", func(m *Model) { m.query, m.searching = "", false; m.selKey, m.selIdx = "", 0 })
+		s.add(" ✕", func(m *Model) { m.query, m.searching = "", false; m.selKey, m.selIdx = "", 0 })
 	} else {
-		add("  ", nil)
+		s.add("  ", nil)
 	}
-	option := func(label string, on bool, act func(m *Model)) {
-		if on {
-			add(selSty.Render(" "+label+" "), act)
-		} else {
-			add(dim.Render(" "+label+" "), act)
-		}
-	}
-	add("   by", nil)
-	option("step", !m.bySample, func(m *Model) { m.setBySample(false) })
-	option("sample", m.bySample, func(m *Model) { m.setBySample(true) })
-	add("   show", nil)
+	s.add("   by", nil)
+	s.add(option("step", !m.bySample), func(m *Model) { m.setBySample(false) })
+	s.add(option("sample", m.bySample), func(m *Model) { m.setBySample(true) })
+	s.add("   show", nil)
 	for i, f := range filters {
-		option(f.name, m.filter == i, func(m *Model) { m.filter = i })
+		s.add(option(f.name, m.filter == i), func(m *Model) { m.filter = i })
 	}
-	return b.String(), hits
+	return s.b.String(), s.hits
+}
+
+// option is a toolbar choice: reverse video when chosen.
+func option(label string, on bool) string {
+	if on {
+		return selSty.Render(" " + label + " ")
+	}
+	return dim.Render(" " + label + " ")
+}
+
+// button is a clickable action.
+func button(label string) string {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color("4")).Render(label)
+}
+
+// setOpen folds (false) or unfolds (true) every task group.
+func (m *Model) setOpen(open bool) {
+	cur := row{}
+	if rows := m.rows(); len(rows) > 0 {
+		cur = rows[m.cursor(rows)]
+	}
+	for _, g := range m.groups() {
+		m.open[g.Key] = open
+	}
+	if !open && cur.g != nil && cur.g.Fold() {
+		m.selKey = "g:" + cur.g.Key // fold onto the header
+	}
 }
 
 // showStep lists the tasks of step `key` (by step, unfolded, selected).
@@ -671,71 +802,234 @@ func (m *Model) setBySample(on bool) {
 	}
 }
 
-// layout is where the panes go for the current size.
+// layout is where the panes go. Their sizes depend only on the terminal
+// size (and the workflow's step count), never on what they show, so the
+// screen does not jump as tasks come and go; each pane scrolls instead.
 type layout struct {
-	header, steps string
-	w, inner      int
-	tasksTop      int // screen line of the tasks pane's top border
-	taskRows      int // lines for the list (column header + rows)
+	w, inner int
+	stepRows int // steps shown
+	stepsTop int // screen line of the steps pane's top border
+	tasksTop int // ... of the tasks pane
+	taskRows int // lines for the list (column header + rows)
+	errTop   int // ... of the stderr pane
+	errRows  int // stderr lines shown
 }
+
+const headerH = 3 // run name, counts, error
 
 func (m Model) layout() layout {
 	w := max(40, m.width)
-	l := layout{w: w, inner: w - 4, header: m.header()}
-	l.steps = box.Width(w).Render(m.steps(l.inner))
-	l.tasksTop = lipgloss.Height(l.header) + lipgloss.Height(l.steps)
-	free := max(6, m.height-l.tasksTop-2)
-	l.taskRows = max(3, free*3/5-4) // the task list gets more room than stderr
+	l := layout{w: w, inner: w - 4, stepsTop: headerH}
+	avail := max(16, m.height) - headerH - 1 - 3*2 // header, footer, borders
+	_, total := m.st.StepProgress()
+	n := max(1, len(m.st.StepGroups()), total)
+	l.stepRows = max(1, min(n, avail/5))
+	rest := avail - 1 - l.stepRows // the steps pane: title + rows
+	tasksBody := rest * 2 / 3
+	l.taskRows = max(2, tasksBody-2) // title, toolbar
+	l.errRows = max(1, rest-tasksBody-1)
+	l.tasksTop = l.stepsTop + l.stepRows + 3
+	l.errTop = l.tasksTop + l.taskRows + 4
 	return l
 }
 
-// click handles a left click at screen cell (x, y): toolbar controls, task
-// rows (select; a group header also folds/unfolds). A click outside the
-// search box ends typing in it.
-func (m *Model) click(x, y int) {
-	l := m.layout()
-	line, col := y-l.tasksTop-1, x-2 // inside the box border and padding
-	m.searching = false
-	if y < l.tasksTop { // the steps pane: show that step's tasks
-		if k := y - lipgloss.Height(l.header) - 2; k >= 0 {
-			if gs := m.st.StepGroups(); k < len(gs) {
-				m.showStep(gs[k].Key)
-			}
+// Task list columns. The label column takes what the others leave.
+const (
+	statusW = 10
+	exitW   = 4
+	timeW   = 8
+	cpuW    = 5
+	memW    = 7
+)
+
+type cols struct{ label, tag int }
+
+func (m Model) columns(width int) cols {
+	tag := 0
+	for _, t := range m.st.Tasks {
+		tag = max(tag, lipgloss.Width(t.Tag))
+	}
+	if tag > 0 {
+		tag = min(max(tag, 3), 20)
+	}
+	fixed := 2 + 1 + statusW + 1 + exitW + 1 + timeW + 1 + cpuW + 1 + memW
+	if tag > 0 {
+		fixed += 1 + tag
+	}
+	return cols{label: max(12, width-fixed), tag: tag}
+}
+
+// cells joins the columns right of the label: tag, status, exit, time, cpu, mem.
+func (c cols) cells(tag, status, exit, time, cpu, mem string) string {
+	out := ""
+	if c.tag > 0 {
+		out += " " + padR(tag, c.tag)
+	}
+	return out + " " + padR(status, statusW) + " " + padL(exit, exitW) + " " + padL(time, timeW) +
+		" " + padL(cpu, cpuW) + " " + padL(mem, memW)
+}
+
+// metrics: a task's time (measured, else elapsed), CPU use (% of one core,
+// from GNU time: user+sys over wall) and peak memory.
+func (m Model) metrics(t *state.Task) (time, cpu, mem string) {
+	if u := t.Usage; u != nil {
+		time = dur(int64(u.WallSecs * 1000))
+		if u.WallSecs > 0 {
+			cpu = fmt.Sprintf("%.0f%%", 100*(u.UserSecs+u.SysSecs)/u.WallSecs)
 		}
+		mem = memStr(u.MaxRSSKiB)
 		return
 	}
-	if line == 1 {
-		_, hits := m.toolbar()
+	return m.elapsed(t.Start, t.End), "", ""
+}
+
+func memStr(kib int64) string {
+	switch {
+	case kib <= 0:
+		return ""
+	case kib < 1024*1024:
+		return fmt.Sprintf("%dM", (kib+1023)/1024)
+	default:
+		return fmt.Sprintf("%.1fG", float64(kib)/(1024*1024))
+	}
+}
+
+// groupMetrics are a group's columns: tasks ended/total, the time from its
+// first start to its last end (or now), mean CPU and the highest peak memory.
+func (m Model) groupMetrics(g *state.TaskGroup) (prog, span, cpu, mem string) {
+	ended := len(g.Tasks) - g.Count["running"] - g.Count["submitted"] - g.Count["queued"]
+	prog = fmt.Sprintf("%d/%d", ended, len(g.Tasks))
+	var start, end int64
+	active := false
+	var cpuSum float64
+	var cpuN int
+	var rss int64
+	for _, t := range g.Tasks {
+		if t.Start > 0 && (start == 0 || t.Start < start) {
+			start = t.Start
+		}
+		if t.End == 0 && t.Start > 0 {
+			active = true
+		}
+		end = max(end, t.End)
+		if u := t.Usage; u != nil {
+			if u.WallSecs > 0 {
+				cpuSum += 100 * (u.UserSecs + u.SysSecs) / u.WallSecs
+				cpuN++
+			}
+			rss = max(rss, u.MaxRSSKiB)
+		}
+	}
+	if active {
+		end = 0
+	}
+	if cpuN > 0 {
+		cpu = fmt.Sprintf("%.0f%%", cpuSum/float64(cpuN))
+	}
+	return prog, m.elapsed(start, end), cpu, memStr(rss)
+}
+
+// columnHeader names the columns; the label column also holds a toggle
+// that unfolds every group, or folds them all once all are unfolded.
+func (m Model) columnHeader(c cols) (string, []hit) {
+	var s spans
+	s.add(dim.Render(padR("  task", 2+6)), nil)
+	foldable, allOpen := false, true
+	for _, g := range m.groups() {
+		if g.Fold() {
+			foldable = true
+			allOpen = allOpen && m.isOpen(g)
+		}
+	}
+	lw := 6
+	if foldable {
+		label, open := "▾ unfold all", true
+		if allOpen {
+			label, open = "▸ fold all", false
+		}
+		if c.label < 20 {
+			label = strings.TrimSuffix(label, " all")
+		}
+		s.add(button(label), func(m *Model) { m.setOpen(open) })
+		lw += lipgloss.Width(label)
+	}
+	s.add(strings.Repeat(" ", max(0, c.label-lw)), nil)
+	s.add(dim.Render(c.cells("tag", "status", "exit", "time", "cpu", "mem")), nil)
+	return s.b.String(), s.hits
+}
+
+// click handles a left click at screen cell (x, y): steps (show their
+// tasks), toolbar controls and buttons, task rows (select; a group header
+// also folds/unfolds). A click outside the search box ends typing in it.
+func (m *Model) click(x, y int) {
+	l := m.layout()
+	m.searching = false
+	m.free = false
+	col := x - 2 // inside the box border and padding
+	switch {
+	case y < l.stepsTop:
+	case y < l.tasksTop: // the steps pane: show that step's tasks
+		gs := m.st.StepGroups()
+		start, end := m.stepWindow(len(gs), l.stepRows)
+		if k := start + y - l.stepsTop - 2; k >= start && k < end {
+			m.showStep(gs[k].Key)
+		}
+	case y < l.errTop:
+		line := y - l.tasksTop - 1
+		var hits []hit
+		switch line {
+		case 1:
+			_, hits = m.toolbar()
+		case 2:
+			_, hits = m.columnHeader(m.columns(l.inner))
+		}
 		for _, h := range hits {
 			if col >= h.x0 && col < h.x1 {
 				h.act(m)
 				return
 			}
 		}
-		return
+		rows := m.rows()
+		start, end := m.window(rows, l.taskRows)
+		i := line - tasksChrome
+		if i < 0 || i >= end-start {
+			return
+		}
+		m.selectRow(rows, start+i)
+		if r := rows[start+i]; r.t == nil { // a group header: fold or unfold
+			m.open[r.g.Key] = !m.isOpen(r.g)
+		}
 	}
-	rows := m.rows()
-	start, end := m.window(rows, l.taskRows)
-	i := line - tasksChrome
-	if i < 0 || i >= end-start {
-		return
-	}
-	m.selectRow(rows, start+i)
-	if r := rows[start+i]; r.t == nil { // a group header: fold or unfold
-		m.open[r.g.Key] = !m.isOpen(r.g)
+}
+
+// wheel scrolls the pane under the pointer by `d` lines.
+func (m *Model) wheel(y, d int) {
+	l := m.layout()
+	switch {
+	case y < l.stepsTop:
+	case y < l.tasksTop:
+		n := len(m.st.StepGroups())
+		m.stepTop = max(0, min(m.stepTop+d, n-l.stepRows))
+	case y < l.errTop:
+		rows := m.rows()
+		start, _ := m.window(rows, l.taskRows)
+		m.taskTop, m.free = start+d, true
+	default:
+		m.errBack = max(0, m.errBack-d)
 	}
 }
 
 func (m Model) tasks(width, height int) string {
 	var b strings.Builder
+	rows := m.rows()
+	start, end := m.window(rows, height)
 	title := head.Render("Tasks")
 	if n := len(m.st.TaskOrder); n > 0 {
 		title += dim.Render(fmt.Sprintf("  %d", n))
 	}
-	b.WriteString(title + "\n")
+	b.WriteString(title + scrollNote(start, end, len(rows)) + "\n")
 	bar, _ := m.toolbar()
-	b.WriteString(truncANSI(bar, width) + "\n")
-	rows := m.rows()
+	b.WriteString(bar + "\n")
 	if len(rows) == 0 {
 		if len(m.st.TaskOrder) == 0 {
 			b.WriteString(dim.Render("(no tasks yet)"))
@@ -748,71 +1042,73 @@ func (m Model) tasks(width, height int) string {
 		}
 		return b.String()
 	}
-	labelW := max(10, width-38)
-	b.WriteString(dim.Render(fmt.Sprintf("  %-*s %-10s %4s %8s %8s", labelW, "task", "status", "exit",
-		"wall", "peak mem")) + "\n")
-	start, end := m.window(rows, height)
+	c := m.columns(width)
+	hdr, _ := m.columnHeader(c)
+	b.WriteString(hdr + "\n")
 	cur := m.cursor(rows)
-	visible := end - start
+	gc := groupColumns(rows)
 	for i := start; i < end; i++ {
-		r := rows[i]
-		var line string
-		if r.t == nil {
-			g := r.g
-			arrow := "▸"
-			if m.isOpen(g) {
-				arrow = "▾"
-			}
-			st := g.Status()
-			if g.Chain != nil { // by sample: name, then the sample's steps
-				nameW := min(labelW, 28)
-				name := trunc(fmt.Sprintf("%s %s (%d)", arrow, g.Name, len(g.Tasks)), nameW)
-				chain := chainView(g.Chain, i == cur)
-				chain = truncANSI(chain, width-nameW-3)
-				if i == cur {
-					line = selSty.Render(fmt.Sprintf("%s %-*s ", statusIcon[st], nameW, name)) + chain
-				} else {
-					line = colored(st, statusIcon[st]) + " " + bold.Render(fmt.Sprintf("%-*s", nameW, name)) + " " + chain
-				}
-				b.WriteString(line + "\n")
-				continue
-			}
-			name := trunc(fmt.Sprintf("%s %s (%d)", arrow, g.Name, len(g.Tasks)), labelW)
-			if i == cur {
-				line = selSty.Render(fmt.Sprintf("%s %-*s %s", statusIcon[st], labelW, name,
-					groupSummary(g, true)))
-			} else {
-				line = colored(st, statusIcon[st]) + " " + bold.Render(fmt.Sprintf("%-*s", labelW, name)) +
-					" " + groupSummary(g, false)
-			}
-		} else {
-			t := r.t
-			exit, wall, rss := "", "", ""
-			if t.Exit != nil {
-				exit = fmt.Sprint(*t.Exit)
-			}
-			if t.Usage != nil {
-				wall = fmt.Sprintf("%.1fs", t.Usage.WallSecs)
-				rss = fmt.Sprintf("%dM", t.Usage.MaxRSSKiB/1024)
-			} else {
-				wall = m.elapsed(t.Start, t.End)
-			}
-			indent := strings.Repeat("  ", r.depth)
-			nameW := labelW - len(indent)
-			line = fmt.Sprintf("%s%s %-*s %-10s %4s %8s %8s", indent, statusIcon[t.Status], nameW,
-				trunc(t.Name(), nameW), t.Status, exit, wall, rss)
-			if i == cur {
-				line = selSty.Render(line)
-			} else {
-				line = colored(t.Status, line)
-			}
-		}
-		b.WriteString(line + "\n")
-	}
-	if len(rows) > visible || start > 0 {
-		b.WriteString(dim.Render(fmt.Sprintf("%d–%d of %d rows", start+1, end, len(rows))))
+		sel := i == cur
+		b.WriteString(m.rowView(rows[i], c, gc, width, sel) + "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// rowView renders one row of the task list (selected: reverse video).
+func (m Model) rowView(r row, c cols, gc groupCols, width int, sel bool) string {
+	if r.t != nil {
+		t := r.t
+		exit := ""
+		if t.Exit != nil {
+			exit = fmt.Sprint(*t.Exit)
+		}
+		tm, cpu, mem := m.metrics(t)
+		indent := strings.Repeat("  ", r.depth)
+		line := indent + statusIcon[t.Status] + " " + padR(t.Label, c.label-len(indent)) +
+			c.cells(t.Tag, t.Status, exit, tm, cpu, mem)
+		if sel {
+			return selSty.Render(line)
+		}
+		return colored(t.Status, line)
+	}
+	g := r.g
+	arrow := "▸"
+	if m.isOpen(g) {
+		arrow = "▾"
+	}
+	st := g.Status()
+	icon := colored(st, statusIcon[st])
+	if sel {
+		icon = statusIcon[st]
+	}
+	prog, span, cpu, mem := m.groupMetrics(g)
+	var line string
+	if g.Chain != nil { // by sample: name, then the sample's steps across
+		nameW := min(c.label, 28)
+		chainW := width - 2 - nameW - 1 - (1 + timeW + 1 + cpuW + 1 + memW)
+		name := fmt.Sprintf("%s %s (%d)", arrow, g.Name, len(g.Tasks))
+		if !sel {
+			name = bold.Render(name)
+		}
+		line = icon + " " + padR(name, nameW) + " " + padR(chainView(g.Chain, sel), chainW) +
+			" " + padL(span, timeW) + " " + padL(cpu, cpuW) + " " + padL(mem, memW)
+	} else {
+		// names padded to the longest so the counts align (names win over counts when narrow)
+		name := arrow + " " + padR(g.Name, min(gc.name, max(12, c.label-4)))
+		if !sel {
+			name = bold.Render(name)
+		}
+		label := name + "  " + groupSummary(g, gc, sel)
+		status := prog
+		if !sel {
+			status = colored(st, prog)
+		}
+		line = icon + " " + padR(label, c.label) + c.cells("", status, "", span, cpu, mem)
+	}
+	if sel {
+		return selSty.Render(line)
+	}
+	return line
 }
 
 func (m Model) stderrPane(width, rows int) string {
@@ -824,28 +1120,34 @@ func (m Model) stderrPane(width, rows int) string {
 	if m.stderrFor == t.Workdir {
 		text = m.stderr
 	}
-	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
-	if len(lines) > rows {
-		lines = lines[len(lines)-rows:]
+	text = strings.ReplaceAll(strings.TrimRight(text, "\n"), "\t", "    ")
+	lines := strings.Split(text, "\n")
+	end := max(0, len(lines)-min(m.errBack, max(0, len(lines)-rows)))
+	start := max(0, end-rows)
+	shown := lines[start:end]
+	for i, l := range shown {
+		shown[i] = trunc(l, width)
 	}
-	for i, l := range lines {
-		lines[i] = trunc(l, width)
-	}
-	body := strings.Join(lines, "\n")
+	body := strings.Join(shown, "\n")
 	if strings.TrimSpace(body) == "" {
 		body = dim.Render("(empty)")
 	}
-	return head.Render("stderr · "+t.Name()) + "  " + dim.Render(trunc(t.Workdir, width-len(t.Name())-12)) + "\n" + body
+	note := ""
+	if start > 0 || end < len(lines) {
+		note = dim.Render(fmt.Sprintf("   lines %d–%d of %d · scroll", start+1, end, len(lines)))
+	}
+	return head.Render("stderr · "+t.Name()) + note + "  " + dim.Render(t.Workdir) + "\n" + body
 }
 
 // View renders the screen.
 func (m Model) View() tea.View {
 	l := m.layout()
-	w, inner, header, steps := l.w, l.inner, l.header, l.steps
-	tasks := box.Width(w).Render(m.tasks(inner, l.taskRows))
-	errRows := max(2, m.height-l.tasksTop-lipgloss.Height(tasks)-4)
-	stderr := box.Width(w).Render(m.stderrPane(inner, errRows))
-	help := "click to select/fold · ↑/↓ · enter fold · / search · f show · t by step/sample"
+	w, inner := l.w, l.inner
+	header := fit(m.header(), headerH, w)
+	steps := box.Width(w).Render(fit(m.steps(inner, l.stepRows), 1+l.stepRows, inner))
+	tasks := box.Width(w).Render(fit(m.tasks(inner, l.taskRows), 2+l.taskRows, inner))
+	stderr := box.Width(w).Render(fit(m.stderrPane(inner, l.errRows), 1+l.errRows, inner))
+	help := "click to select/fold · scroll · ↑/↓ · enter fold · / search · f show · t by step/sample"
 	if (m.client != nil && !m.disconnected || m.modeLabel == "live") && m.st.Run.Status == "running" {
 		help += " · c cancel run"
 	}
@@ -857,7 +1159,7 @@ func (m Model) View() tea.View {
 	if m.status != "" {
 		footer = bold.Render(m.status) + "  " + footer
 	}
-	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, header, steps, tasks, stderr, footer))
+	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, header, steps, tasks, stderr, truncANSI(footer, w)))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = "fleur · " + m.run.Name

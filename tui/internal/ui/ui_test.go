@@ -29,7 +29,7 @@ func replayModel(t *testing.T) Model {
 func TestReplayView(t *testing.T) {
 	out := plain(replayModel(t))
 	for _, want := range []string{"fleur", "succeeded", "replay", "steps 2/2", "5 executed",
-		"stats 4/4", "report", "▸ stats (4)", "✓ 4", "peak mem", "Search [", "type to search", "q quit"} {
+		"stats 4/4", "report", "▸ stats", "✓ 4", "4/4", "time", "cpu", "mem", "▾ unfold all", "Search [", "type to search", "q quit"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("view lacks %q:\n%s", want, out)
 		}
@@ -77,7 +77,7 @@ func TestFolding(t *testing.T) {
 	}
 	m = press(m, "enter") // the first row is the stats group
 	out := plain(m)
-	if !strings.Contains(out, "▾ stats (4)") || !strings.Contains(out, "stats/0") {
+	if !strings.Contains(out, "▾ stats") || !strings.Contains(out, "stats/0") {
 		t.Fatalf("enter did not unfold stats:\n%s", out)
 	}
 	m = press(m, "j", "j")
@@ -128,7 +128,7 @@ func TestSearchAndBySample(t *testing.T) {
 	}
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	m = next.(Model)
-	if m.query != "" || !strings.Contains(plain(m), "▸ stats (4)") {
+	if m.query != "" || !strings.Contains(plain(m), "▸ stats") {
 		t.Error("esc clears the search")
 	}
 	m = typeKeys(m, "t")
@@ -164,7 +164,7 @@ func TestMouse(t *testing.T) {
 	rowY := func(i int) int { return l.tasksTop + 1 + tasksChrome + i }
 
 	m = clickAt(m, 5, rowY(0)) // the stats group header: unfold
-	if !strings.Contains(plain(m), "▾ stats (4)") {
+	if !strings.Contains(plain(m), "▾ stats") {
 		t.Fatal("clicking a group header unfolds it")
 	}
 	m = clickAt(m, 10, rowY(3)) // a task under it
@@ -201,13 +201,67 @@ func TestMouse(t *testing.T) {
 		t.Error("✕ clears the search")
 	}
 
-	m = clickAt(m, 5, lipgloss.Height(l.header)+2) // the first step in the steps pane
-	if m.selKey != "g:stats" || !strings.Contains(plain(m), "▾ stats (4)") {
+	m = clickAt(m, 5, l.stepsTop+2) // the first step in the steps pane
+	if m.selKey != "g:stats" || !strings.Contains(plain(m), "▾ stats") {
 		t.Errorf("clicking a step shows its tasks (selected %s)", m.selKey)
 	}
 
-	next, _ := m.Update(tea.MouseWheelMsg{X: 5, Y: rowY(0), Button: tea.MouseWheelDown})
-	if next.(Model).cursor(next.(Model).rows()) == 0 {
-		t.Error("the wheel moves the selection")
+	// fold all / unfold all on the column header line
+	// one toggle: unfold all, then (all unfolded) fold all
+	m = press(m, "-")
+	if out := plain(m); !strings.Contains(out, "unfold all") || strings.Contains(out, "▸ fold all") {
+		t.Fatal("with groups folded the toggle offers unfold all")
+	}
+	m = clickHdr(t, m, "unfold all")
+	if out := plain(m); !strings.Contains(out, "stats/3") || !strings.Contains(out, "▸ fold all") {
+		t.Error("unfold all shows every task and turns into fold all")
+	}
+	m = clickHdr(t, m, "fold all")
+	if out := plain(m); strings.Contains(out, "stats/0") || !strings.Contains(out, "unfold all") {
+		t.Error("fold all hides the tasks and turns back into unfold all")
+	}
+}
+
+// clickHdr clicks the column header's button `label`.
+func clickHdr(t *testing.T, m Model, label string) Model {
+	t.Helper()
+	l := m.layout()
+	h, _ := m.columnHeader(m.columns(l.inner))
+	p := ansiRe.ReplaceAllString(h, "")
+	x := strings.Index(p, label)
+	if x < 0 {
+		t.Fatalf("no %q in the column header", label)
+	}
+	return clickAt(m, lipgloss.Width(p[:x])+2, l.tasksTop+3)
+}
+
+func TestFixedLayoutAndScrolling(t *testing.T) {
+	m := press(replayModel(t), "+")
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	m = next.(Model)
+	lines := func(m Model) int { return strings.Count(plain(m), "\n") + 1 }
+	n := lines(m)
+	if n != 24 {
+		t.Errorf("the screen is %d lines, want 24", n)
+	}
+	if !strings.Contains(plain(m), "scroll for more") {
+		t.Fatalf("a long list says it scrolls:\n%s", plain(m))
+	}
+	// the wheel scrolls the list without moving the selection
+	sel := m.selKey
+	l := m.layout()
+	next, _ = m.Update(tea.MouseWheelMsg{X: 5, Y: l.tasksTop + 4, Button: tea.MouseWheelDown})
+	s := next.(Model)
+	if s.taskTop == 0 || s.selKey != sel {
+		t.Errorf("wheel: top %d, selection %q (was %q)", s.taskTop, s.selKey, sel)
+	}
+	// a key brings the selection back into view
+	s = press(s, "j")
+	if start, _ := s.window(s.rows(), l.taskRows); s.cursor(s.rows()) < start {
+		t.Error("moving the selection scrolls it into view")
+	}
+	// folding changes the list, not the panes (last: models share `open`)
+	if f := press(m, "-"); lines(f) != n || f.layout() != m.layout() {
+		t.Error("the panes keep their size when the list shrinks")
 	}
 }
