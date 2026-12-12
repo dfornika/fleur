@@ -325,18 +325,25 @@
           out (:boundOutputs (wf/run w {} {:max-cores 4}))]
       (is (overlap? (interval (:ta out)) (interval (:tb out))))))
   (testing "a dependent step still waits for its upstream"
-    (let [cat-tool {:class "CommandLineTool"
-                    :baseCommand ["sh" "-c" "date +%s%3N > t.txt; date +%s%3N >> t.txt"]
-                    :inputs {:upstream {:type "File"}}
-                    :outputs {:t {:type "File" :outputBinding {:glob "t.txt"}}}}
+    ;; checked causally rather than by comparing wall-clock stamps from
+    ;; separate processes (a clock step on a CI VM made that flaky): the
+    ;; upstream writes "start", sleeps, then "done"; the dependent step copies
+    ;; what it sees, which is both lines only if it waited
+    (let [slow-tool {:class "CommandLineTool"
+                     :baseCommand ["sh" "-c" "echo start > t.txt; sleep 0.5; echo done >> t.txt"]
+                     :inputs {:tag {:type "string"}}
+                     :outputs {:t {:type "File" :outputBinding {:glob "t.txt"}}}}
+          copy-tool {:class "CommandLineTool"
+                     :baseCommand ["sh" "-c" "cat \"$1\" > seen.txt" "sh"]
+                     :inputs {:upstream {:type "File" :inputBinding {:position 1}}}
+                     :outputs {:seen {:type "File" :outputBinding {:glob "seen.txt"}}}}
           w {:class "Workflow"
              :inputs {}
-             :outputs {:ta {:type "File" :outputSource "a/t"}
-                       :tc {:type "File" :outputSource "c/t"}}
-             :steps {:a {:in {:tag {:default "a"}} :out [:t] :run (timed-sleep-tool 0.5)}
-                     :c {:in {:upstream {:source "a/t"}} :out [:t] :run cat-tool}}}
+             :outputs {:seen {:type "File" :outputSource "c/seen"}}
+             :steps {:a {:in {:tag {:default "a"}} :out [:t] :run slow-tool}
+                     :c {:in {:upstream {:source "a/t"}} :out [:seen] :run copy-tool}}}
           out (:boundOutputs (wf/run w {}))]
-      (is (<= (second (interval (:ta out))) (first (interval (:tc out))))))))
+      (is (= "start\ndone\n" (slurp (:path (:seen out))))))))
 
 (deftest scatter-jobs-run-concurrently-test
   (testing "scatter jobs run concurrently, and identical jobs get distinct work dirs"
