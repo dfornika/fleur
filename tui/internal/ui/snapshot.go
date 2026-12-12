@@ -15,6 +15,8 @@ type SnapshotOptions struct {
 	Select        string    // the task to select (label, tag or name; "" = the first row)
 	Filter        string    // task filter: all, active, failed, done
 	Open          bool      // unfold every task group
+	BySample      bool      // group tasks by sample
+	Query         string    // search
 	ConfirmCancel bool      // show the cancel prompt
 }
 
@@ -23,19 +25,26 @@ type SnapshotOptions struct {
 func Snapshot(run fleur.Run, st *state.State, o SnapshotOptions) string {
 	m := New(run, nil, st)
 	m.width, m.height, m.now, m.modeLabel = o.Width, o.Height, o.Now, o.Mode
+	m.bySample, m.query = o.BySample, o.Query
 	for i, f := range filters {
 		if f.name == o.Filter {
 			m.filter = i
 		}
 	}
 	if o.Open {
-		for _, g := range st.TaskGroups() {
+		for _, g := range m.groups() {
 			m.open[g.Key] = true
 		}
 	}
 	for _, wd := range st.TaskOrder {
 		if t := st.Tasks[wd]; o.Select != "" && (t.Label == o.Select || t.Tag == o.Select || t.Name() == o.Select) {
-			m.open[state.StepKey(t.Label)] = true
+			for _, g := range m.groups() {
+				for _, gt := range g.Tasks {
+					if gt == t {
+						m.open[g.Key] = true
+					}
+				}
+			}
 			m.selKey = "t:" + wd
 		}
 	}

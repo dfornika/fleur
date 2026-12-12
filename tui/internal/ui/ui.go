@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dfornika/fleur/tui/internal/fleur"
 	"github.com/dfornika/fleur/tui/internal/state"
@@ -27,6 +29,9 @@ type Model struct {
 	selIdx        int             // its last position, for when the row goes away
 	open          map[string]bool // task group key -> unfolded (the user's choice)
 	filter        int             // index into filters
+	bySample      bool            // group tasks by sample (scatter job) instead of step
+	query         string          // search: tasks whose name (label + tag) contains it
+	searching     bool            // typing the query
 	stderr        string          // tail of the selected task's stderr
 	stderrFor     string          // the work dir it belongs to
 	width, height int
@@ -78,18 +83,39 @@ func (m Model) isOpen(g *state.TaskGroup) bool {
 	if v, ok := m.open[g.Key]; ok {
 		return v
 	}
-	return g.Count["failed"] > 0 || m.filter != 0
+	return g.Count["failed"] > 0 || m.filter != 0 || m.query != ""
+}
+
+// groups are the task groups in the current grouping.
+func (m Model) groups() []*state.TaskGroup {
+	if m.bySample {
+		return m.st.SampleGroups()
+	}
+	return m.st.TaskGroups()
+}
+
+// shows reports whether the status filter and the search keep task t of
+// group g (a search matching a sample group's name keeps all its tasks).
+func (m Model) shows(g *state.TaskGroup, t *state.Task) bool {
+	if !filters[m.filter].match(t.Status) {
+		return false
+	}
+	if m.query == "" {
+		return true
+	}
+	q := strings.ToLower(m.query)
+	return strings.Contains(strings.ToLower(t.Name()), q) ||
+		m.bySample && strings.Contains(strings.ToLower(g.Name), q)
 }
 
 // rows are the task list's lines: per step, a group header for scattered
 // tasks (its tasks below it when unfolded) or the step's one task.
 func (m Model) rows() []row {
-	match := filters[m.filter].match
 	var out []row
-	for _, g := range m.st.TaskGroups() {
+	for _, g := range m.groups() {
 		var ts []*state.Task
 		for _, t := range g.Tasks {
-			if match(t.Status) {
+			if m.shows(g, t) {
 				ts = append(ts, t)
 			}
 		}
@@ -193,8 +219,8 @@ func (m Model) Init() tea.Cmd {
 	return tick()
 }
 
-// selected is the selected task; for a group header, the group's first
-// task (a failed or running one, if any) that the filter shows.
+// selected is the selected task; for a group header, the task most worth
+// a look among those shown: failed, else running, ..., else the newest.
 func (m Model) selected() *state.Task {
 	rows := m.rows()
 	if len(rows) == 0 {
@@ -204,12 +230,17 @@ func (m Model) selected() *state.Task {
 	if r.t != nil {
 		return r.t
 	}
+	var best *state.Task
 	for _, t := range r.g.Tasks {
-		if filters[m.filter].match(t.Status) {
-			return t
+		if !m.shows(r.g, t) {
+			continue
+		}
+		if best == nil || state.StatusRank(t.Status) < state.StatusRank(best.Status) ||
+			state.StatusRank(t.Status) == state.StatusRank(best.Status) && t.Start > best.Start {
+			best = t
 		}
 	}
-	return nil
+	return best
 }
 
 // Update handles keys, events, the clock and file reads.
@@ -231,6 +262,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			m.status = ""
+			return m, nil
+		}
+		if m.searching {
+			switch key {
+			case "enter":
+				m.searching = false
+			case "esc":
+				m.searching, m.query = false, ""
+			case "backspace":
+				if r := []rune(m.query); len(r) > 0 {
+					m.query = string(r[:len(r)-1])
+				}
+			default:
+				if msg.Text != "" {
+					m.query += msg.Text
+				}
+			}
+			m.selKey, m.selIdx = "", 0 // the list changed: start at its top
+			if t := m.selected(); t != nil {
+				return m, m.stderrTail(t.Workdir)
+			}
 			return m, nil
 		}
 		rows := m.rows()
@@ -272,11 +324,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.selKey = "g:" + cur.g.Key
 			}
 		case "+", "=":
-			for _, g := range m.st.TaskGroups() {
+			for _, g := range m.groups() {
 				m.open[g.Key] = true
 			}
 		case "-":
-			for _, g := range m.st.TaskGroups() {
+			for _, g := range m.groups() {
 				m.open[g.Key] = false
 			}
 			if cur.g != nil && cur.g.Fold() {
@@ -284,6 +336,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "f":
 			m.filter = (m.filter + 1) % len(filters)
+		case "t":
+			m.bySample = !m.bySample
+			m.selKey, m.selIdx = "", 0
+		case "/":
+			m.searching = true
+		case "esc":
+			m.query = ""
 		case "c":
 			if m.client != nil && !m.disconnected && m.st.Run.Status == "running" {
 				m.confirmCancel = true
@@ -449,6 +508,36 @@ func (m Model) steps(width int) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// chainView renders a sample's steps: "✓ qc  – trim  ● align  ◌ call 1/3  · merge".
+func chainView(chain []state.StepCell, plain bool) string {
+	icons := map[string]string{"pending": "·", "done": "✓", "skipped": "–", "running": "●",
+		"waiting": "◌", "failed": "✗", "cancelled": "⊘"}
+	var parts []string
+	for _, c := range chain {
+		p := icons[c.Status] + " " + c.Name
+		if c.ScatterN > 0 && c.Status != "done" {
+			p += fmt.Sprintf(" %d/%d", c.Done, c.ScatterN)
+		}
+		switch {
+		case plain:
+		case c.Status == "pending":
+			p = dim.Render(p)
+		default:
+			p = colored(c.Status, p)
+		}
+		parts = append(parts, p)
+	}
+	return strings.Join(parts, "  ")
+}
+
+// truncANSI cuts styled text to n visible cells.
+func truncANSI(s string, n int) string {
+	if lipgloss.Width(s) <= n {
+		return s
+	}
+	return ansi.Truncate(s, max(0, n-1), "…")
+}
+
 // groupSummary counts a group's tasks by status: "✗ 1  ● 8  ◌ 12  ✓ 579".
 func groupSummary(g *state.TaskGroup, plain bool) string {
 	var parts []string
@@ -470,7 +559,14 @@ func (m Model) tasks(width, height int) string {
 	var b strings.Builder
 	title := head.Render("Tasks")
 	if n := len(m.st.TaskOrder); n > 0 {
-		title += dim.Render(fmt.Sprintf("  %d · showing %s", n, filters[m.filter].name))
+		by := "step"
+		if m.bySample {
+			by = "sample"
+		}
+		title += dim.Render(fmt.Sprintf("  %d · by %s · showing %s", n, by, filters[m.filter].name))
+		if m.query != "" {
+			title += "  " + bold.Render("/"+m.query)
+		}
 	}
 	b.WriteString(title + "\n")
 	rows := m.rows()
@@ -478,7 +574,11 @@ func (m Model) tasks(width, height int) string {
 		if len(m.st.TaskOrder) == 0 {
 			b.WriteString(dim.Render("(no tasks yet)"))
 		} else {
-			b.WriteString(dim.Render("(no " + filters[m.filter].name + " tasks · f to change the filter)"))
+			what := filters[m.filter].name + " tasks"
+			if m.query != "" {
+				what += " matching " + strconv.Quote(m.query)
+			}
+			b.WriteString(dim.Render("(no " + what + " · f filter · / search · esc clears the search)"))
 		}
 		return b.String()
 	}
@@ -501,8 +601,21 @@ func (m Model) tasks(width, height int) string {
 			if m.isOpen(g) {
 				arrow = "▾"
 			}
-			name := trunc(fmt.Sprintf("%s %s (%d)", arrow, g.Key, len(g.Tasks)), labelW)
 			st := g.Status()
+			if g.Chain != nil { // by sample: name, then the sample's steps
+				nameW := min(labelW, 28)
+				name := trunc(fmt.Sprintf("%s %s (%d)", arrow, g.Name, len(g.Tasks)), nameW)
+				chain := chainView(g.Chain, i == cur)
+				chain = truncANSI(chain, width-nameW-3)
+				if i == cur {
+					line = selSty.Render(fmt.Sprintf("%s %-*s ", statusIcon[st], nameW, name)) + chain
+				} else {
+					line = colored(st, statusIcon[st]) + " " + bold.Render(fmt.Sprintf("%-*s", nameW, name)) + " " + chain
+				}
+				b.WriteString(line + "\n")
+				continue
+			}
+			name := trunc(fmt.Sprintf("%s %s (%d)", arrow, g.Name, len(g.Tasks)), labelW)
 			if i == cur {
 				line = selSty.Render(fmt.Sprintf("%s %-*s %s", statusIcon[st], labelW, name,
 					groupSummary(g, true)))
@@ -575,12 +688,15 @@ func (m Model) View() tea.View {
 	tasks := box.Width(w).Render(m.tasks(inner, taskRows))
 	errRows := max(2, m.height-used-lipgloss.Height(tasks)-4)
 	stderr := box.Width(w).Render(m.stderrPane(inner, errRows))
-	help := "↑/↓ select · enter fold · +/- all · f filter"
+	help := "↑/↓ select · enter fold · +/- all · f filter · / search · t by step/sample"
 	if (m.client != nil && !m.disconnected || m.modeLabel == "live") && m.st.Run.Status == "running" {
 		help += " · c cancel run"
 	}
 	help += " · q quit"
 	footer := dim.Render(help)
+	if m.searching {
+		footer = bold.Render("/"+m.query+"█") + "  " + dim.Render("enter keep · esc clear")
+	}
 	if m.status != "" {
 		footer = bold.Render(m.status) + "  " + footer
 	}

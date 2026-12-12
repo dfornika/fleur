@@ -11,9 +11,9 @@ import (
 	"github.com/dfornika/fleur/tui/internal/state"
 )
 
-var ansi = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+var ansiRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 
-func plain(m Model) string { return ansi.ReplaceAllString(m.View().Content, "") }
+func plain(m Model) string { return ansiRe.ReplaceAllString(m.View().Content, "") }
 
 func replayModel(t *testing.T) Model {
 	evs, err := fleur.ReadEvents("../state/testdata/read-qc.events.jsonl")
@@ -101,5 +101,39 @@ func TestFilter(t *testing.T) {
 	m = press(m, "f", "f") // done: groups unfold while filtering
 	if out := plain(m); !strings.Contains(out, "showing done") || !strings.Contains(out, "stats/0") {
 		t.Errorf("done filter:\n%s", out)
+	}
+}
+
+func typeKeys(m Model, s string) Model {
+	for _, r := range s {
+		next, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = next.(Model)
+	}
+	return m
+}
+
+func TestSearchAndBySample(t *testing.T) {
+	m := replayModel(t)
+	tag := "stats/2" // the fixture predates tags: search by label
+	m = typeKeys(m, "/"+tag)
+	out := plain(m)
+	if !strings.Contains(out, "/"+tag+"█") || !strings.Contains(out, "stats/2") || strings.Contains(out, "stats/1 ") {
+		t.Errorf("search %q:\n%s", tag, out)
+	}
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if m.searching || m.query != tag || m.selected().Label != "stats/2" {
+		t.Errorf("enter keeps the search and its match (selected %v)", m.selected())
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+	if m.query != "" || !strings.Contains(plain(m), "▸ stats (4)") {
+		t.Error("esc clears the search")
+	}
+	m = typeKeys(m, "t")
+	// one task per scatter job: plain rows, in index order
+	if out := plain(m); !strings.Contains(out, "by sample") || !strings.Contains(out, "stats/0") ||
+		strings.Index(out, "stats/0") > strings.Index(out, "stats/3") {
+		t.Errorf("by sample:\n%s", out)
 	}
 }

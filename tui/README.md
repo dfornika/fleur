@@ -20,7 +20,17 @@ running, waiting, and finished (newest first). Groups with a failure
 unfold by themselves, and a failed task is selected until you move. `f`
 cycles a filter: all → active (submitted/queued/running) → failed (incl.
 retried attempts) → done; while filtering, groups unfold. Selecting a
-group header shows the stderr of its first listed task.
+group header shows the stderr of its most telling task (failed, else
+running, ..., else the newest).
+
+`t` groups the tasks by sample instead: by the outermost scatter job they
+belong to (a sample in a per-sample scatter), named by the job's shortest
+tag, with the job's steps as a progress line (`▸ sample042 (7)  ✓ qc  – trim
+● align  ◌ call 1/3  · merge`: done, skipped, running, waiting, not started).
+Samples are listed in scatter order. `/` searches: type to narrow the list
+to tasks whose label or tag contains the text (case-insensitive; by
+sample, a matching sample name keeps all its tasks), `enter` keeps the
+search, `esc` clears it.
 
 ## Build and run
 
@@ -39,6 +49,7 @@ Start a run in one terminal (`cwl-runner -w work doc.cwl …`) and
 Keys: `↑/↓` or `j/k` select, `PgUp/PgDn` (`ctrl+u/d`) by 10, `g/G`
 first/last, `enter`/`space` fold or unfold a group, `→/←` (`l/h`) unfold /
 fold (from a task, onto its group), `+`/`-` unfold / fold all, `f` filter,
+`/` search, `t` group by step / by sample,
 `c` cancel the run (live; asks to confirm), `q` quit.
 
 ## Layout

@@ -163,3 +163,49 @@ func TestTaskGroups(t *testing.T) {
 		t.Errorf("status %s counts %v", gs[1].Status(), gs[1].Count)
 	}
 }
+
+func TestSampleGroups(t *testing.T) {
+	ev := func(seq int64, name string, d map[string]any) fleur.Event {
+		return fleur.Event{Seq: seq, T: seq, Event: name, Data: d}
+	}
+	task := func(seq int64, label, tag string) fleur.Event {
+		return ev(seq, "task-start", map[string]any{"step": label, "tag": tag, "workdir": "/w/" + label})
+	}
+	step := func(seq int64, path string) fleur.Event {
+		return ev(seq, "step-start", map[string]any{"step": path, "path": path})
+	}
+	s := Fold([]fleur.Event{
+		task(1, "ref", ""),
+		step(2, "per/1/qc"), task(3, "per/1/qc", "s2"), // sample 2 starts first
+		step(4, "per/0/qc"), task(5, "per/0/qc", "s1"),
+		ev(6, "task-done", map[string]any{"workdir": "/w/per/0/qc", "exit": float64(0)}),
+		ev(7, "step-done", map[string]any{"path": "per/0/qc"}),
+		step(8, "per/0/trim"), ev(9, "step-skipped", map[string]any{"path": "per/0/trim"}),
+		step(10, "per/0/call"),
+		ev(11, "scatter-start", map[string]any{"path": "per/0/call", "n": float64(2)}),
+		task(12, "per/0/call/0", "s1 chr1"), task(13, "per/0/call/1", "s1 chr2"),
+		ev(14, "task-running", map[string]any{"workdir": "/w/per/0/call/0"}),
+		ev(15, "task-done", map[string]any{"workdir": "/w/per/1/qc", "exit": float64(3)}),
+	})
+	gs := s.SampleGroups()
+	if len(gs) != 3 || gs[0].Key != "ref" || gs[1].Key != "per/0" || gs[2].Key != "per/1" {
+		t.Fatalf("groups = %v %v %v", gs[0].Key, gs[1].Key, gs[2].Key)
+	}
+	if gs[0].Fold() || gs[0].Chain != nil {
+		t.Error("ref is a plain task")
+	}
+	s1 := gs[1]
+	if s1.Name != "s1" || len(s1.Tasks) != 3 {
+		t.Errorf("per/0: name %q, %d tasks", s1.Name, len(s1.Tasks))
+	}
+	var chain []string
+	for _, c := range s1.Chain {
+		chain = append(chain, fmt.Sprintf("%s:%s:%d/%d", c.Name, c.Status, c.Done, c.ScatterN))
+	}
+	if got := strings.Join(chain, " "); got != "qc:done:0/0 trim:skipped:0/0 call:running:0/2" {
+		t.Errorf("per/0 chain = %s", got)
+	}
+	if c := gs[2].Chain; len(c) != 3 || c[0].Status != "failed" || c[1].Status != "pending" {
+		t.Errorf("per/1 chain = %+v", c)
+	}
+}
