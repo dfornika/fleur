@@ -10,8 +10,8 @@ step of a scattered sub-workflow is one row counting its runs:
 `per_sample/align 8/40 · 7 running · 23 waiting`, where waiting runs have
 started but their tasks wait for the executor), a
 task list (columns: task label, [tag](../docs/tags.md), status, exit code,
-time, CPU and peak memory), the selected task's stderr, and cancelling the
-run. Time, CPU and memory are measured by GNU time (`.command.usage`, not
+time, CPU and peak memory), a detail pane for the selected task, and
+cancelling the run. Time, CPU and memory are measured by GNU time (`.command.usage`, not
 under Docker): CPU is user+sys time over wall time, so `100%` is one busy
 core; until a task ends, time is its elapsed time.
 
@@ -20,8 +20,19 @@ step count), not by what they show, so the screen does not jump as tasks
 come and go: each pane scrolls instead (a title says `1–20 of 140 · scroll
 for more`). The wheel scrolls the pane under the pointer; scrolling the
 task list leaves the selection where it is, and moving the selection with
-the keys brings it back into view. The stderr pane follows the end of the
-file until you scroll it back.
+the keys brings it back into view.
+
+The detail pane shows the selected task in tabs (click one, or `1`–`6`):
+**overview** (status, exit code, attempt, retry/failure reason, measured
+usage, the cores/RAM/time limit it asked for, SLURM job id, work dir, and
+its input and output files with sizes and full paths), **command**
+(`.command.sh`), **stdout** / **stderr** / **log** (`.command.out` /
+`.command.err` / `.command.log`, following the end until scrolled back),
+and **files** (the work dir and `out/`, two levels deep, with sizes). A
+failed task opens on stderr, the others on the overview, until you pick a
+tab, which then stays. Long lines wrap. Files are read through the control
+socket for a live run, from disk for a replay; the listing always comes from
+disk (the socket is a Unix socket, so the work dir is on this machine).
 
 The task list is grouped by step like the steps pane: a scattered step is
 one foldable row counting its tasks by status (`▸ per_sample/call  ✗ 1  ● 8
@@ -32,7 +43,7 @@ running, waiting, and finished (newest first). Groups with a failure
 unfold by themselves, and a failed task is selected until you move. `f`
 cycles a filter: all → active (submitted/queued/running) → failed (incl.
 retried attempts) → done; while filtering, groups unfold. Selecting a
-group header shows the stderr of its most telling task (failed, else
+group header shows the details of its most telling task (failed, else
 running, ..., else the newest).
 
 `t` groups the tasks by sample instead: by the outermost scatter job they
@@ -71,7 +82,7 @@ captures the mouse, so select text in the terminal with shift+drag.)
 Keys: `↑/↓` or `j/k` select, `PgUp/PgDn` (`ctrl+u/d`) by 10, `g/G`
 first/last, `enter`/`space` fold or unfold a group, `→/←` (`l/h`) unfold /
 fold (from a task, onto its group), `+`/`-` unfold / fold all, `f` filter,
-`/` search, `t` group by step / by sample,
+`/` search, `t` group by step / by sample, `1`–`6` detail tab,
 `c` cancel the run (live; asks to confirm), `q` quit.
 
 ## Layout

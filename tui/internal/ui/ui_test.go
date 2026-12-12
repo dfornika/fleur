@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -276,5 +278,71 @@ func TestChainColumns(t *testing.T) {
 	vb := ansiRe.ReplaceAllString(chainView(b.Chain, gc.steps, true), "")
 	if strings.Index(va, "merge") != strings.Index(vb, "merge") || !strings.Contains(vb, "call 0/3") {
 		t.Errorf("steps not aligned:\n%s\n%s", va, vb)
+	}
+}
+
+// failedTaskModel is a model of one failed task whose work dir holds a
+// command and some stderr.
+func failedTaskModel(t *testing.T) Model {
+	wd := t.TempDir()
+	os.WriteFile(filepath.Join(wd, ".command.sh"), []byte("#!/bin/bash\nexec tool --flag\n"), 0o644)
+	os.WriteFile(filepath.Join(wd, ".command.err"), []byte("line 1\nboom: it broke\n"), 0o644)
+	os.MkdirAll(filepath.Join(wd, "out"), 0o755)
+	os.WriteFile(filepath.Join(wd, "out", "result.txt"), []byte("x"), 0o644)
+	st := state.New()
+	for i, ev := range []fleur.Event{
+		{Event: "task-start", Data: map[string]any{"step": "align", "workdir": wd, "attempt": 2.0,
+			"resources": map[string]any{"cores": 2.0, "ram": 512.0},
+			"inputs":    []any{map[string]any{"param": "reads", "class": "File", "path": "/data/s1.fq", "size": 2048.0}}}},
+		{Event: "task-running", Data: map[string]any{"workdir": wd}},
+		{Event: "task-done", Data: map[string]any{"workdir": wd, "exit": 3.0, "success?": false}},
+		{Event: "tool-failed", Data: map[string]any{"workdir": wd, "exit": 3.0, "reason": "oom"}},
+	} {
+		ev.Seq, ev.T = int64(i+1), int64(1000*(i+1))
+		st.Apply(ev)
+	}
+	m := New(fleur.Run{Name: "t"}, nil, st)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	return settle(next.(Model))
+}
+
+// settle runs the model's pending file reads.
+func settle(m Model) Model {
+	if cmd := m.loadDetail(); cmd != nil {
+		next, _ := m.Update(cmd())
+		m = next.(Model)
+	}
+	return m
+}
+
+func TestDetailPane(t *testing.T) {
+	m := failedTaskModel(t)
+	if out := plain(m); !strings.Contains(out, "boom: it broke") {
+		t.Errorf("a failed task opens on its stderr:\n%s", out)
+	}
+	m = settle(press(m, "1"))
+	out := plain(m)
+	for _, want := range []string{"✗ failed · exit 3 · attempt 2 · oom", "2 cores · 512M RAM", "work dir",
+		"reads", "2.0K", "/data/s1.fq"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("overview lacks %q:\n%s", want, out)
+		}
+	}
+	// tabs are clickable
+	l := m.layout()
+	bar, _ := m.tabBar(m.selected())
+	p := ansiRe.ReplaceAllString(bar, "")
+	x := lipgloss.Width(p[:strings.Index(p, "command")])
+	m = settle(clickAt(m, x+2, l.detailTop+1))
+	if out := plain(m); !strings.Contains(out, "exec tool --flag") {
+		t.Errorf("clicking 'command' shows .command.sh:\n%s", out)
+	}
+	m = settle(press(m, "6"))
+	if out := plain(m); !strings.Contains(out, "out/") || !strings.Contains(out, "result.txt") {
+		t.Errorf("files lists the work dir:\n%s", out)
+	}
+	m = settle(press(m, "3"))
+	if out := plain(m); !strings.Contains(out, "(no .command.out)") {
+		t.Errorf("a missing file says so:\n%s", out)
 	}
 }

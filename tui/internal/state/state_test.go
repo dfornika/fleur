@@ -209,3 +209,26 @@ func TestSampleGroups(t *testing.T) {
 		t.Errorf("per/1 chain = %+v", c)
 	}
 }
+
+func TestTaskFiles(t *testing.T) {
+	evs, err := fleur.ReadEvents("testdata/read-qc.events.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Fold(evs)
+	for _, wd := range s.TaskOrder {
+		tk := s.Tasks[wd]
+		if !strings.HasPrefix(tk.Label, "stats/") {
+			continue
+		}
+		if len(tk.Inputs) == 0 || tk.Inputs[0].Param != "sample" || tk.Inputs[0].Size == 0 {
+			t.Errorf("%s inputs: %+v", tk.Label, tk.Inputs)
+		}
+		if len(tk.Outputs) == 0 || tk.Outputs[0].Param != "stats" {
+			t.Errorf("%s outputs: %+v", tk.Label, tk.Outputs)
+		}
+		if tk.Resources == nil || tk.Resources.Cores != 1 || tk.Resources.RAM != 256 {
+			t.Errorf("%s resources: %+v", tk.Label, tk.Resources)
+		}
+	}
+}
