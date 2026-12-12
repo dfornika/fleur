@@ -12,7 +12,9 @@ type SnapshotOptions struct {
 	Width, Height int
 	Now           time.Time // the clock, for elapsed times
 	Mode          string    // header label: "live", "replay", ...
-	Select        string    // the task label to select ("" = the last task)
+	Select        string    // the task to select (label, tag or name; "" = the first row)
+	Filter        string    // task filter: all, active, failed, done
+	Open          bool      // unfold every task group
 	ConfirmCancel bool      // show the cancel prompt
 }
 
@@ -21,10 +23,20 @@ type SnapshotOptions struct {
 func Snapshot(run fleur.Run, st *state.State, o SnapshotOptions) string {
 	m := New(run, nil, st)
 	m.width, m.height, m.now, m.modeLabel = o.Width, o.Height, o.Now, o.Mode
-	m.sel = len(st.TaskOrder) - 1
-	for i, wd := range st.TaskOrder {
-		if t := st.Tasks[wd]; t.Label == o.Select || t.Tag == o.Select || t.Name() == o.Select {
-			m.sel = i
+	for i, f := range filters {
+		if f.name == o.Filter {
+			m.filter = i
+		}
+	}
+	if o.Open {
+		for _, g := range st.TaskGroups() {
+			m.open[g.Key] = true
+		}
+	}
+	for _, wd := range st.TaskOrder {
+		if t := st.Tasks[wd]; o.Select != "" && (t.Label == o.Select || t.Tag == o.Select || t.Name() == o.Select) {
+			m.open[state.StepKey(t.Label)] = true
+			m.selKey = "t:" + wd
 		}
 	}
 	if t := m.selected(); t != nil {

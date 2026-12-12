@@ -2,6 +2,7 @@ package state
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/dfornika/fleur/tui/internal/fleur"
@@ -125,5 +126,40 @@ func TestStepGroups(t *testing.T) {
 	// header: prep, per and per/qc, each counted once; only prep is done
 	if done, total := Fold(evs).StepProgress(); done != 1 || total != 3 {
 		t.Errorf("step progress = %d/%d, want 1/3", done, total)
+	}
+}
+
+func TestTaskGroups(t *testing.T) {
+	ev := func(seq int64, name string, d map[string]any) fleur.Event {
+		return fleur.Event{Seq: seq, T: seq, Event: name, Data: d}
+	}
+	s := Fold([]fleur.Event{
+		ev(1, "task-start", map[string]any{"step": "ref", "workdir": "/w/ref"}),
+		ev(2, "task-start", map[string]any{"step": "per/0/call/0", "workdir": "/w/a"}),
+		ev(3, "task-start", map[string]any{"step": "per/0/call/1", "workdir": "/w/b"}),
+		ev(4, "task-start", map[string]any{"step": "per/1/call/0", "workdir": "/w/c"}),
+		ev(5, "task-start", map[string]any{"step": "per/1/call/1", "workdir": "/w/d"}),
+		ev(6, "task-running", map[string]any{"workdir": "/w/d"}),
+		ev(7, "task-done", map[string]any{"workdir": "/w/a", "exit": float64(0)}),
+		ev(8, "task-done", map[string]any{"workdir": "/w/b", "exit": float64(0)}),
+		ev(9, "task-done", map[string]any{"workdir": "/w/c", "exit": float64(3)}),
+	})
+	gs := s.TaskGroups()
+	if len(gs) != 2 || gs[0].Key != "ref" || gs[1].Key != "per/call" {
+		t.Fatalf("groups = %v", gs)
+	}
+	if gs[0].Fold() || !gs[1].Fold() {
+		t.Error("only per/call folds")
+	}
+	var order []string
+	for _, tk := range gs[1].Tasks {
+		order = append(order, tk.Workdir)
+	}
+	// failed, running, then finished newest first
+	if got := strings.Join(order, " "); got != "/w/c /w/d /w/b /w/a" {
+		t.Errorf("order = %s", got)
+	}
+	if gs[1].Status() != "failed" || gs[1].Count["succeeded"] != 2 {
+		t.Errorf("status %s counts %v", gs[1].Status(), gs[1].Count)
 	}
 }
