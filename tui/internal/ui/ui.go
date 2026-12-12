@@ -192,12 +192,12 @@ var (
 	box    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Padding(0, 1)
 
 	statusColor = map[string]string{
-		"running": "3", "submitted": "3", "queued": "4", "succeeded": "2", "done": "2",
+		"running": "3", "submitted": "3", "queued": "4", "waiting": "4", "succeeded": "2", "done": "2",
 		"cached": "6", "skipped": "8", "failed": "1", "cancelled": "8", "retried": "5",
 	}
 	statusIcon = map[string]string{
 		"running": "●", "submitted": "○", "queued": "◌", "succeeded": "✓", "done": "✓",
-		"cached": "↺", "skipped": "–", "failed": "✗", "cancelled": "⊘", "retried": "↻",
+		"cached": "↺", "skipped": "–", "waiting": "◌", "failed": "✗", "cancelled": "⊘", "retried": "↻",
 	}
 )
 
@@ -283,15 +283,29 @@ func (m Model) steps(width int) string {
 	if len(m.st.StepOrder) == 0 {
 		b.WriteString(dim.Render("(no workflow steps)"))
 	}
-	for _, k := range m.st.StepOrder {
-		s := m.st.Steps[k]
-		prog := ""
-		if s.ScatterN > 0 {
-			prog = fmt.Sprintf(" %d/%d", s.ScatterDone, s.ScatterN)
+	// a step of a scattered sub-workflow runs once per scatter job: one row
+	// per step, with its runs counted ("per_sample/qc 31/40 · 8 running")
+	for _, g := range m.st.StepGroups() {
+		status, path, prog := g.Status(), g.Key, ""
+		if !g.Grouped() {
+			s := g.Steps[0]
+			status, path = s.Status, s.Path
+			if s.ScatterN > 0 {
+				prog = fmt.Sprintf(" %d/%d", s.ScatterDone, s.ScatterN)
+			}
+		} else {
+			total := max(g.Total, len(g.Steps))
+			ended := len(g.Steps) - g.ByStatus["running"] - g.ByStatus["waiting"]
+			prog = fmt.Sprintf(" %d/%d", ended, total)
+			for _, st := range []string{"running", "waiting", "failed", "skipped", "cancelled"} {
+				if n := g.ByStatus[st]; n > 0 {
+					prog += fmt.Sprintf(" · %d %s", n, st)
+				}
+			}
 		}
-		line := fmt.Sprintf("%s %s%s %s", statusIcon[s.Status], trunc(s.Path, width-16), prog,
-			dim.Render(m.elapsed(s.Start, s.End)))
-		b.WriteString(colored(s.Status, statusIcon[s.Status]) + line[len(statusIcon[s.Status]):] + "\n")
+		line := fmt.Sprintf("%s %s%s %s", statusIcon[status], trunc(path, width-16), prog,
+			dim.Render(m.elapsed(g.Start, g.End)))
+		b.WriteString(colored(status, statusIcon[status]) + line[len(statusIcon[status]):] + "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

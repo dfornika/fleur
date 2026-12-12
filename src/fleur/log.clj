@@ -403,6 +403,15 @@
             {:level :debug :data data
              :msg (str "job " job-id " ← " step " (" workdir ")")}))
 
+(defn task-running!
+  "A task left the executor's queue and started running (the local executor,
+   once its cores/RAM are admitted; batch executors use `task-state!`)."
+  [{:keys [step tag] :as data}]
+  (events/record! ::task-running data)
+  (t/event! ::task-running
+            {:level :debug :data data
+             :msg (str "task " (task-name step tag) " running")}))
+
 (defn task-state!
   "A batch job changed queue state (`:pending`, `:running`)."
   [{:keys [step job-id state] :as data}]

@@ -79,6 +79,12 @@
       (is (= ev/max-warnings (count (:warnings st))))
       (is (= (str (+ 9 ev/max-warnings)) (:message (peek (:warnings st))))))))
 
+(deftest task-running-test
+  (let [st (ev/reduce-events (evs ["task-start" {:workdir "/w/a" :step "a"}]
+                                  ["task-running" {:workdir "/w/a" :step "a"}]))]
+    (is (= :running (get-in st [:tasks "/w/a" :status])))
+    (is (nil? (get-in st [:tasks "/w/a" :queue])) "not a batch-queue state")))
+
 (deftest json-round-trip-test
   (testing "events read back from JSON fold into the same state"
     (let [events (evs ["run-start" {:name "r" :cache-mode :deep :executor :local}]
@@ -126,7 +132,15 @@
       (is (= {:n 4 :done 4} (select-keys (get-in live [:steps "stats" :scatter]) [:n :done])))
       (is (= #{["stats" 0] ["stats" 1] ["stats" 2] ["stats" 3] ["report"]}
              (set (map :path (vals (:tasks live))))))
-      (is (every? #(= :succeeded (:status %)) (vals (:tasks live))))))
+      (is (every? #(= :succeeded (:status %)) (vals (:tasks live))))
+      (testing "the local executor reports each task's start after admission (task-running)"
+        (let [es (ev/read-events f)
+              idx (fn [e wd] (first (keep-indexed (fn [i x] (when (and (= e (:event x))
+                                                                       (= wd (get-in x [:data :workdir])))
+                                                              i))
+                                                  es)))]
+          (doseq [wd (keys (:tasks live))]
+            (is (< (idx "task-start" wd) (idx "task-running" wd) (idx "task-done" wd)) wd))))))
   (testing "a resumed run records its tasks as cached"
     (let [wd (temp-dir)
           _ (read-qc-run wd)

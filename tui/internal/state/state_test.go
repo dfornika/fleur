@@ -1,6 +1,7 @@
 package state
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/dfornika/fleur/tui/internal/fleur"
@@ -77,5 +78,46 @@ func TestTaskTags(t *testing.T) {
 		if got := s.Tasks[wd].Name(); got != want {
 			t.Errorf("%s: Name() = %q, want %q", wd, got, want)
 		}
+	}
+}
+
+func TestStepGroups(t *testing.T) {
+	ev := func(seq int64, name string, d map[string]any) fleur.Event {
+		return fleur.Event{Seq: seq, T: seq, Event: name, Data: d}
+	}
+	evs := []fleur.Event{
+		ev(1, "step-start", map[string]any{"step": "prep", "path": "prep"}),
+		ev(2, "step-done", map[string]any{"path": "prep"}),
+		ev(3, "step-start", map[string]any{"step": "per", "path": "per"}),
+		ev(4, "scatter-start", map[string]any{"path": "per", "n": float64(4)}),
+	}
+	seq := int64(5)
+	for i := 0; i < 3; i++ { // three of four sub-workflow runs have started "qc"
+		p := fmt.Sprintf("per/%d/qc", i)
+		evs = append(evs,
+			ev(seq, "step-start", map[string]any{"step": "qc", "path": p}),
+			ev(seq+1, "task-start", map[string]any{"step": p, "workdir": "/w/" + p}))
+		seq += 2
+	}
+	evs = append(evs,
+		ev(seq, "task-running", map[string]any{"workdir": "/w/per/0/qc"}),
+		ev(seq+1, "task-done", map[string]any{"workdir": "/w/per/1/qc", "exit": float64(0)}),
+		ev(seq+2, "step-done", map[string]any{"path": "per/1/qc"}))
+	gs := Fold(evs).StepGroups()
+	if len(gs) != 3 {
+		t.Fatalf("want prep, per, per/qc; got %d groups", len(gs))
+	}
+	if gs[0].Grouped() || gs[1].Grouped() || !gs[2].Grouped() {
+		t.Errorf("only per/qc stands for several runs")
+	}
+	qc := gs[2]
+	if qc.Key != "per/qc" || qc.Total != 4 || len(qc.Steps) != 3 {
+		t.Errorf("per/qc: key %q total %d runs %d", qc.Key, qc.Total, len(qc.Steps))
+	}
+	if qc.ByStatus["running"] != 1 || qc.ByStatus["waiting"] != 1 || qc.ByStatus["done"] != 1 {
+		t.Errorf("per/qc by status = %v", qc.ByStatus)
+	}
+	if qc.Status() != "running" || qc.End != 0 {
+		t.Errorf("per/qc: status %s end %d", qc.Status(), qc.End)
 	}
 }

@@ -178,6 +178,8 @@ func (s *State) Apply(ev fleur.Event) {
 	case "task-submitted":
 		t := s.task(str(d, "workdir"))
 		t.JobID, t.Status = str(d, "job-id"), "queued"
+	case "task-running": // the local executor admitted it
+		s.task(str(d, "workdir")).Status = "running"
 	case "task-state":
 		t := s.task(str(d, "workdir"))
 		switch str(d, "state") {
@@ -235,4 +237,116 @@ func Fold(evs []fleur.Event) *State {
 		s.Apply(ev)
 	}
 	return s
+}
+
+// StepGroup is one workflow step with all its runs: a top-level step is a
+// group of one; a step inside a scattered sub-workflow ("per_sample/7/qc")
+// runs once per scatter job and is grouped under its path without scatter
+// indices ("per_sample/qc").
+type StepGroup struct {
+	Key      string         // the step path without scatter indices
+	Steps    []*Step        // its runs, in start order
+	ByStatus map[string]int // runs per status; a started run whose tasks all
+	// wait for the executor (queued, or for free cores) counts as "waiting"
+	Total      int   // expected runs (the enclosing scatter's size), 0 if unknown
+	Start, End int64 // first start; last end once every expected run has ended
+}
+
+// Status summarizes the group: failed or cancelled if any run is; running
+// while any run is or more are expected; otherwise its runs' common status.
+func (g *StepGroup) Status() string {
+	for _, st := range []string{"failed", "cancelled", "running", "waiting"} {
+		if g.ByStatus[st] > 0 {
+			return st
+		}
+	}
+	if g.Total > len(g.Steps) {
+		return "running"
+	}
+	if len(g.Steps) > 0 && g.ByStatus["skipped"] == len(g.Steps) {
+		return "skipped"
+	}
+	return "done"
+}
+
+// Grouped reports whether the group stands for scattered runs (rather than
+// one step).
+func (g *StepGroup) Grouped() bool {
+	return len(g.Steps) > 1 || g.Total > 1 || (len(g.Steps) == 1 && g.Key != g.Steps[0].Path)
+}
+
+// stepKey drops scatter indices (all-digit segments) from a step path, and
+// returns the path of the innermost scattered step ("" if none).
+func stepKey(path string) (key, scatterParent string) {
+	segs := strings.Split(path, "/")
+	kept := make([]string, 0, len(segs))
+	for i, s := range segs {
+		if s != "" && strings.Trim(s, "0123456789") == "" {
+			scatterParent = strings.Join(segs[:i], "/")
+			continue
+		}
+		kept = append(kept, s)
+	}
+	return strings.Join(kept, "/"), scatterParent
+}
+
+// StepGroups groups the steps by their path without scatter indices, in
+// order of first start.
+func (s *State) StepGroups() []*StepGroup {
+	var out []*StepGroup
+	byKey := map[string]*StepGroup{}
+	// labels of the tasks executing right now (label = step path + index)
+	var active []string
+	for _, t := range s.Tasks {
+		if t.Status == "running" {
+			active = append(active, t.Label)
+		}
+	}
+	executing := func(path string) bool {
+		for _, l := range active {
+			if l == path || strings.HasPrefix(l, path+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, k := range s.StepOrder {
+		st := s.Steps[k]
+		if st == nil {
+			continue
+		}
+		key, parent := stepKey(st.Path)
+		g := byKey[key]
+		if g == nil {
+			g = &StepGroup{Key: key, ByStatus: map[string]int{}, Start: st.Start}
+			if p := s.Steps[parent]; p != nil && parent != "" {
+				g.Total = p.ScatterN
+			}
+			byKey[key] = g
+			out = append(out, g)
+		}
+		g.Steps = append(g.Steps, st)
+		status := st.Status
+		if status == "running" && !executing(st.Path) {
+			status = "waiting"
+		}
+		g.ByStatus[status]++
+		if st.Start < g.Start {
+			g.Start = st.Start
+		}
+	}
+	for _, g := range out {
+		ended := 0
+		var last int64
+		for _, st := range g.Steps {
+			if st.End > 0 {
+				ended++
+				last = max(last, st.End)
+			}
+		}
+		if ended == len(g.Steps) && ended >= g.Total {
+			g.End = last
+		}
+	}
+	return out
 }
