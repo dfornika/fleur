@@ -130,3 +130,15 @@
           t0 (System/currentTimeMillis)]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"timed out" (clt/run tool {})))
       (is (< (- (System/currentTimeMillis) t0) 15000)))))
+
+(deftest escalated-resources-test
+  (let [r {:cores 1 :ram 64 :time-limit 100}
+        policy {:memoryFactor 2.0 :timeFactor 1.5}]
+    (testing "a retry that escalates nothing mentions no resources"
+      (is (nil? (task/escalated-resources r nil (task/escalate nil :exit policy))))
+      (is (nil? (task/escalated-resources r {:memory 1.0 :time 1.0}
+                                          (task/escalate {:memory 1.0 :time 1.0} :exit policy)))))
+    (testing "only the escalated resource is reported"
+      (is (= {:ram 128} (task/escalated-resources r nil (task/escalate nil :oom policy))))
+      (is (= {:time-limit 150} (task/escalated-resources r nil (task/escalate nil :timeout policy))))
+      (is (= {:ram 128} (task/escalated-resources {:ram 64} {:memory 2.0} {:memory 4.0}))))))

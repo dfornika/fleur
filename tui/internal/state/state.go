@@ -51,12 +51,13 @@ type State struct {
 	Tasks                             map[string]*Task
 	TaskOrder                         []string
 	Executed, Cached, Failed, Retries int
-	StepsTotal, StepsDone             int
+	StepsTotal, StepsDone             int // every step run (scatter jobs count separately)
+	workflowSteps                     map[string]int // steps per (sub-)workflow, by path without scatter indices
 }
 
 // New is the empty state.
 func New() *State {
-	return &State{Steps: map[string]*Step{}, Tasks: map[string]*Task{}}
+	return &State{Steps: map[string]*Step{}, Tasks: map[string]*Task{}, workflowSteps: map[string]int{}}
 }
 
 func str(d map[string]any, k string) string {
@@ -139,6 +140,8 @@ func (s *State) Apply(ev fleur.Event) {
 	case "workflow-start":
 		if n, ok := num(d, "n-steps"); ok {
 			s.StepsTotal += int(n)
+			key, _ := stepKey(pathKey(d["path"]))
+			s.workflowSteps[key] = int(n)
 		}
 	case "step-start":
 		k := pathKey(d["path"])
@@ -228,6 +231,22 @@ func (s *State) Apply(ev fleur.Event) {
 		t.Status = "failed"
 		s.Failed++
 	}
+}
+
+// StepProgress counts steps the way the steps pane shows them: a step inside
+// a scattered sub-workflow counts once (not once per scatter job). total is
+// the number of steps of every (sub-)workflow started so far; done counts the
+// steps whose runs have all ended (done or skipped).
+func (s *State) StepProgress() (done, total int) {
+	for _, n := range s.workflowSteps {
+		total += n
+	}
+	for _, g := range s.StepGroups() {
+		if st := g.Status(); st == "done" || st == "skipped" {
+			done++
+		}
+	}
+	return done, total
 }
 
 // Fold applies events to a new state.

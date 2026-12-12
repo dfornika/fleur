@@ -261,7 +261,8 @@ func (m Model) header() string {
 	}
 	line1 := title.Render("fleur") + "  " + bold.Render(name) + "  " +
 		colored(status, statusIcon[status]+" "+status) + "  " + dim.Render(mode)
-	counts := fmt.Sprintf("steps %d/%d · tasks %d executed, %d cached", m.st.StepsDone, m.st.StepsTotal,
+	stepsDone, stepsTotal := m.st.StepProgress()
+	counts := fmt.Sprintf("steps %d/%d · tasks %d executed, %d cached", stepsDone, stepsTotal,
 		m.st.Executed, m.st.Cached)
 	if m.st.Failed > 0 {
 		counts += colored("failed", fmt.Sprintf(", %d failed", m.st.Failed))
