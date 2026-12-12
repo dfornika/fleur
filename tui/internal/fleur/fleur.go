@@ -30,11 +30,13 @@ type Event struct {
 
 // Run is a run found in a work directory's history.
 type Run struct {
-	ID     string // run (session) id
-	Name   string // generated name, e.g. "brave_curie" ("" if unknown)
-	Dir    string // <workdir>/.fleur/runs/<id>
-	Start  int64  // epoch ms of its first event (0 if unknown)
-	Socket string // control socket path if the run is live, else ""
+	ID    string // run (session) id
+	Name  string // generated name, e.g. "brave_curie" ("" if unknown)
+	Dir   string // <workdir>/.fleur/runs/<id>
+	Start int64  // epoch ms of its first event (0 if unknown)
+	// ResumedFrom is the id of the run it resumed ("" if none)
+	ResumedFrom string
+	Socket      string // control socket path if the run is live, else ""
 }
 
 // EventsFile is the run's recorded events.
@@ -58,6 +60,9 @@ func Runs(workdir string) ([]Run, error) {
 		if ev, err := firstEvent(r.EventsFile()); err == nil && ev.Event == "run-start" {
 			r.Name, _ = ev.Data["name"].(string)
 			r.Start = ev.T
+			if rf, ok := ev.Data["resumed-from"].(map[string]any); ok {
+				r.ResumedFrom, _ = rf["run-id"].(string)
+			}
 		}
 		if b, err := os.ReadFile(filepath.Join(r.Dir, "control.json")); err == nil {
 			var c struct {

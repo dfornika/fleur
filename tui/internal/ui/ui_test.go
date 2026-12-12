@@ -410,3 +410,43 @@ func TestExecutedCountsSuccesses(t *testing.T) {
 		t.Errorf("executed %d, retries %d; want 1 and 1", st.Executed, st.Retries)
 	}
 }
+
+func TestRerunKeys(t *testing.T) {
+	m := replayModel(t)
+	if strings.Contains(plain(m), "r rerun") {
+		t.Error("a run without a recorded command line offers no rerun")
+	}
+	m = press(m, "r")
+	if m.confirm != "" {
+		t.Error("r asked to rerun a run that cannot be rerun")
+	}
+
+	m.st.Run.Rerunnable, m.st.Run.Cwd = true, "/somewhere"
+	wide, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	if !strings.Contains(plain(wide.(Model)), "r rerun · R from step") {
+		t.Errorf("no rerun keys in the footer:\n%s", plain(wide.(Model)))
+	}
+	m = press(m, "r")
+	if m.confirm != "rerun" || m.rerunFrom != "" || !strings.Contains(m.status, "reusing its finished tasks") {
+		t.Errorf("r: confirm %q from %q status %q", m.confirm, m.rerunFrom, m.status)
+	}
+	m = press(m, "n")
+	if m.confirm != "" || m.status != "" || m.rerunning {
+		t.Error("n did not dismiss the rerun question")
+	}
+	m = press(m, "R")
+	if want := state.StepKey(m.selected().Label); m.confirm != "rerun" || m.rerunFrom != want {
+		t.Errorf("R: confirm %q from %q, want from %q", m.confirm, m.rerunFrom, want)
+	}
+
+	// the switch to the new run, and events of the old client dropped
+	next, _ := m.Update(switchMsg{run: fleur.Run{Name: "second"}, st: m.st})
+	m = next.(Model)
+	if m.run.Name != "second" || !strings.Contains(m.status, "rerunning test as second") {
+		t.Errorf("switch: run %q status %q", m.run.Name, m.status)
+	}
+	old := &fleur.Client{}
+	if next, _ = m.Update(closedMsg{old}); next.(Model).disconnected {
+		t.Error("the old run's connection closing marked the new one disconnected")
+	}
+}

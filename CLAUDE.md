@@ -321,6 +321,10 @@ dir, or of RUN — a run name or session id; a bare `--resume` followed by an
 existing file is treated as no-arg), `--cache {standard,deep}` (identify input
 files by path+size+mtime, or by content), `--max-cores N`/`--max-ram MIB` (local executor budget; default the
 machine), `--backend {cwljava,clojure,schema-salad-tool}`,
+`--rerun RUN` (run RUN, a run name/id or `last`, again with its recorded
+command line, resumed from it; must be started from the run's directory;
+`rerun-args`), `--from STEP` (a step glob, repeatable: run it again even if
+unchanged, i.e. `:fleur.engine/force`),
 `--log-file PATH`, `--progress`/`--no-progress` (live view on/off; on by
 default on a terminal), `-v/--verbose`, `-q/--quiet`,
 `--help`, `-V/--version`. Inputs (`docs/inputs.md`): `--<input> value` flags
@@ -462,7 +466,10 @@ v2 / Lip Gloss v2 from `charm.land/...`): `internal/fleur` (run discovery
 from `.fleur/runs/*/events.jsonl` + `control.json`, socket client with an
 unbounded event queue), `internal/state` (a Go mirror of the parts of
 `fleur.events/apply-event` it shows), `internal/ui` (the model). Live runs go
-through the control socket; finished runs are replayed. `cd tui && go test
+through the control socket; finished runs are replayed. `r`/`R` rerun a
+finished run (from the selected task's step): the TUI starts a detached
+`cwl-runner --rerun` in the run's `:cwd` (`run-start` carries `:cwd` and
+`:rerunnable`) and switches to the new run (`internal/fleur/rerun.go`). `cd tui && go test
 ./... && go build -o fleur-tui .` (Go is installed in `~/.local/go`). See
 `tui/README.md`.
 

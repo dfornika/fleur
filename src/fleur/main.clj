@@ -51,6 +51,9 @@
     :validate [#{:docker :apptainer :singularity :none} "must be docker, apptainer, singularity or none"]]
    [nil  "--max-retries N" "Retry failed tasks up to N times (see retry in docs/config.md)"
     :parse-fn #(Long/parseLong %) :validate [#(>= % 0) "must be >= 0"]]
+   [nil  "--rerun RUN" "Run RUN (a run name or id in the work dir, or `last`) again with its own command line, resumed from it"]
+   [nil  "--from STEP" "Run STEP (a step glob, repeatable) again even if unchanged, with --resume/--rerun"
+    :multi true :update-fn (fnil conj [])]
    [nil  "--no-config" "Ignore ~/.fleur/config.yml and ./fleur.yml"]
    [nil  "--show-config" "Print the effective configuration (after files, profiles and flags) and exit"]
    [nil  "--backend NAME" "Preprocessing backend: cwljava (default), clojure, or schema-salad-tool"
@@ -287,9 +290,51 @@
       [(merge-with (fn [a b] (if (and (vector? a) (vector? b)) (into a b) b)) options late)
        (concat errs (map #(str "unexpected argument " (pr-str %)) args))])))
 
+(defn rerun-args
+  "The command line that runs the recorded run `rec` again: the current
+   command line `args` without its `--rerun`, then `--resume=<run id>`, then
+   the run's own recorded command line without any `--resume`. (Options
+   before the document; the recorded ones come last, so the run's own
+   settings win, except that it resumes from `rec`.)"
+  [args rec]
+  (let [args (normalize-resume-args args)
+        own (loop [[a & more] args, out []]
+              (cond (nil? a) out
+                    (= a "--rerun") (recur (next more) out)
+                    (str/starts-with? a "--rerun=") (recur more out)
+                    :else (recur more (conj out a))))
+        resume? #(str/starts-with? % "--resume")]
+    (vec (concat own
+                 [(str "--resume=" (:run-id rec))]
+                 (remove resume? (normalize-resume-args (:command-line rec)))))))
+
+(declare -main)
+
+(defn- rerun!
+  "`--rerun RUN`: find RUN in the work dir and run its command line again
+   (`rerun-args`), from the directory it was started in."
+  [args options]
+  (let [workdir (cli-workdir options)
+        ref (:rerun options)
+        rec (history/find-run workdir (when-not (#{"last" ""} ref) ref))
+        here (System/getProperty "user.dir")]
+    (cond
+      (nil? rec) (exit-error! 2 (str "no run " (pr-str ref) " in " workdir))
+      (empty? (:command-line rec))
+      (exit-error! 2 (str "run " (:name rec) " has no recorded command line (not started by cwl-runner)"))
+      (and (:cwd rec) (not= (:cwd rec) here))
+      (exit-error! 2 (str "run " (:name rec) " was started in " (:cwd rec)
+                          "; rerun it from there (its paths may be relative to it)"))
+      :else (apply -main (rerun-args args rec)))))
+
 (defn -main [& args]
   (let [{:keys [options errors summary cwl-file job-file input-args]} (split-args args)]
     (cond
+      (and (:rerun options) (not errors) (not (:help options)))
+      (if cwl-file
+        (exit-error! 2 "--rerun takes no document: it reruns the run's own command line")
+        (rerun! args options))
+
       (:help options)    (do (println (usage summary)) (System/exit 0))
       (:version options) (do (println "cwl-runner (Fleur)" version) (System/exit 0))
       errors             (binding [*out* *err*]
@@ -359,7 +404,8 @@
                    (:outdir options)    (assoc :outdir (:outdir options))
                    (:backend options)   (assoc :backend (:backend options))
                    (:max-cores options) (assoc :max-cores (:max-cores options))
-                   (:max-ram options)   (assoc :max-ram (:max-ram options)))
+                   (:max-ram options)   (assoc :max-ram (:max-ram options))
+                   (seq (:from options)) (assoc :fleur.engine/force (:from options)))
             console-level (cond (:quiet options)   :warn
                                 (:verbose options) :debug
                                 :else              :info)]
