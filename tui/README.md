@@ -9,9 +9,18 @@ This is a scaffold: run header and counts, steps with scatter progress (a
 step of a scattered sub-workflow is one row counting its runs:
 `per_sample/align 8/40 · 7 running · 23 waiting`, where waiting runs have
 started but their tasks wait for the executor), a
-task table (status, exit code, wall time, peak memory; tasks are named by
-label and [tag](../docs/tags.md), e.g. `stats/2 (sampleC)`), the selected
-task's stderr, and cancelling the run.
+task list (columns: status, exit code, wall time, peak memory; tasks are
+named by label and [tag](../docs/tags.md), e.g. `stats/2 (sampleC)`), the
+selected task's stderr, and cancelling the run.
+
+The task list is grouped by step like the steps pane: a scattered step is
+one foldable row counting its tasks by status (`▸ per_sample/call (600)
+✗ 1  ● 8  ○ 12  ✓ 579`); unfolded, its tasks are listed failed first, then
+running, waiting, and finished (newest first). Groups with a failure
+unfold by themselves, and a failed task is selected until you move. `f`
+cycles a filter: all → active (submitted/queued/running) → failed (incl.
+retried attempts) → done; while filtering, groups unfold. Selecting a
+group header shows the stderr of its first listed task.
 
 ## Build and run
 
@@ -27,8 +36,10 @@ The work directory defaults to `$FLEUR_WORKDIR`, else `./work` (as the CLI).
 Start a run in one terminal (`cwl-runner -w work doc.cwl …`) and
 `fleur-tui -w work` in another.
 
-Keys: `↑/↓` or `j/k` select a task, `g/G` first/last, `c` cancel the run
-(live; asks to confirm), `q` quit.
+Keys: `↑/↓` or `j/k` select, `PgUp/PgDn` (`ctrl+u/d`) by 10, `g/G`
+first/last, `enter`/`space` fold or unfold a group, `→/←` (`l/h`) unfold /
+fold (from a task, onto its group), `+`/`-` unfold / fold all, `f` filter,
+`c` cancel the run (live; asks to confirm), `q` quit.
 
 ## Layout
 

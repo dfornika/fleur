@@ -6,6 +6,7 @@ package state
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/dfornika/fleur/tui/internal/fleur"
@@ -51,7 +52,7 @@ type State struct {
 	Tasks                             map[string]*Task
 	TaskOrder                         []string
 	Executed, Cached, Failed, Retries int
-	StepsTotal, StepsDone             int // every step run (scatter jobs count separately)
+	StepsTotal, StepsDone             int            // every step run (scatter jobs count separately)
 	workflowSteps                     map[string]int // steps per (sub-)workflow, by path without scatter indices
 }
 
@@ -294,6 +295,13 @@ func (g *StepGroup) Grouped() bool {
 	return len(g.Steps) > 1 || g.Total > 1 || (len(g.Steps) == 1 && g.Key != g.Steps[0].Path)
 }
 
+// StepKey is a task label or step path without its scatter indices
+// ("per_sample/3/call/1" → "per_sample/call"): the key of its group.
+func StepKey(path string) string {
+	k, _ := stepKey(path)
+	return k
+}
+
 // stepKey drops scatter indices (all-digit segments) from a step path, and
 // returns the path of the innermost scattered step ("" if none).
 func stepKey(path string) (key, scatterParent string) {
@@ -366,6 +374,87 @@ func (s *State) StepGroups() []*StepGroup {
 		if ended == len(g.Steps) && ended >= g.Total {
 			g.End = last
 		}
+	}
+	return out
+}
+
+// TaskGroup is the tasks of one step (keyed like StepGroup: the label
+// without scatter indices), for the folding task list.
+type TaskGroup struct {
+	Key   string
+	Tasks []*Task        // sorted: failed, active, then finished (newest first)
+	Count map[string]int // tasks per status
+}
+
+// Fold reports whether the group stands for several (scattered) tasks and
+// so gets a foldable header row; a plain one-task step does not.
+func (g *TaskGroup) Fold() bool {
+	return len(g.Tasks) > 1 || (len(g.Tasks) == 1 && g.Tasks[0].Label != g.Key)
+}
+
+// Status summarizes the group: failed if a task failed, running while any
+// task is active, otherwise done (or cached if every task was).
+func (g *TaskGroup) Status() string {
+	switch {
+	case g.Count["failed"] > 0:
+		return "failed"
+	case g.Count["running"] > 0:
+		return "running"
+	case g.Count["queued"] > 0:
+		return "queued"
+	case g.Count["submitted"] > 0:
+		return "submitted"
+	case g.Count["cancelled"] > 0:
+		return "cancelled"
+	case g.Count["cached"] == len(g.Tasks):
+		return "cached"
+	}
+	return "succeeded"
+}
+
+// statusRank orders tasks within a group: what needs attention first.
+func statusRank(st string) int {
+	switch st {
+	case "failed":
+		return 0
+	case "running":
+		return 1
+	case "submitted", "queued":
+		return 2
+	case "retried":
+		return 3
+	}
+	return 4
+}
+
+// TaskGroups groups the tasks by step, in order of each step's first task.
+func (s *State) TaskGroups() []*TaskGroup {
+	var out []*TaskGroup
+	byKey := map[string]*TaskGroup{}
+	for _, wd := range s.TaskOrder {
+		t := s.Tasks[wd]
+		key, _ := stepKey(t.Label)
+		g := byKey[key]
+		if g == nil {
+			g = &TaskGroup{Key: key, Count: map[string]int{}}
+			byKey[key] = g
+			out = append(out, g)
+		}
+		g.Tasks = append(g.Tasks, t)
+		g.Count[t.Status]++
+	}
+	for _, g := range out {
+		sort.SliceStable(g.Tasks, func(i, j int) bool {
+			a, b := g.Tasks[i], g.Tasks[j]
+			ra, rb := statusRank(a.Status), statusRank(b.Status)
+			if ra != rb {
+				return ra < rb
+			}
+			if ra >= 3 { // finished: newest first
+				return a.End > b.End
+			}
+			return a.Start < b.Start
+		})
 	}
 	return out
 }

@@ -23,9 +23,12 @@ type Model struct {
 	client *fleur.Client // nil when replaying a finished run
 	st     *state.State
 
-	sel           int    // selected task (index into st.TaskOrder)
-	stderr        string // tail of the selected task's stderr
-	stderrFor     string // the work dir it belongs to
+	selKey        string          // selected row: rowKey (group or task)
+	selIdx        int             // its last position, for when the row goes away
+	open          map[string]bool // task group key -> unfolded (the user's choice)
+	filter        int             // index into filters
+	stderr        string          // tail of the selected task's stderr
+	stderrFor     string          // the work dir it belongs to
 	width, height int
 	confirmCancel bool
 	disconnected  bool
@@ -40,7 +43,99 @@ func New(run fleur.Run, client *fleur.Client, st *state.State) Model {
 	if st == nil {
 		st = state.New()
 	}
-	return Model{run: run, client: client, st: st, now: time.Now(), width: 100, height: 30}
+	return Model{run: run, client: client, st: st, now: time.Now(), width: 100, height: 30,
+		open: map[string]bool{}}
+}
+
+// filters narrow the task list by status.
+var filters = []struct {
+	name  string
+	match func(status string) bool
+}{
+	{"all", func(string) bool { return true }},
+	{"active", func(s string) bool { return s == "running" || s == "submitted" || s == "queued" }},
+	{"failed", func(s string) bool { return s == "failed" || s == "retried" || s == "cancelled" }},
+	{"done", func(s string) bool { return s == "succeeded" || s == "cached" }},
+}
+
+// row is one line of the task list: a step's group header (t nil) or a task.
+type row struct {
+	g     *state.TaskGroup
+	t     *state.Task
+	depth int // 1 for a task under a group header
+}
+
+func rowKey(r row) string {
+	if r.t == nil {
+		return "g:" + r.g.Key
+	}
+	return "t:" + r.t.Workdir
+}
+
+// isOpen: a group is unfolded if the user said so; by default when it has
+// failures, or while a filter narrows the list.
+func (m Model) isOpen(g *state.TaskGroup) bool {
+	if v, ok := m.open[g.Key]; ok {
+		return v
+	}
+	return g.Count["failed"] > 0 || m.filter != 0
+}
+
+// rows are the task list's lines: per step, a group header for scattered
+// tasks (its tasks below it when unfolded) or the step's one task.
+func (m Model) rows() []row {
+	match := filters[m.filter].match
+	var out []row
+	for _, g := range m.st.TaskGroups() {
+		var ts []*state.Task
+		for _, t := range g.Tasks {
+			if match(t.Status) {
+				ts = append(ts, t)
+			}
+		}
+		if len(ts) == 0 {
+			continue
+		}
+		if !g.Fold() {
+			out = append(out, row{g: g, t: ts[0]})
+			continue
+		}
+		out = append(out, row{g: g})
+		if m.isOpen(g) {
+			for _, t := range ts {
+				out = append(out, row{g: g, t: t, depth: 1})
+			}
+		}
+	}
+	return out
+}
+
+// cursor is the selected row's index in rows. Until the user selects
+// something, a failed task is selected if there is one.
+func (m Model) cursor(rows []row) int {
+	for i, r := range rows {
+		if rowKey(r) == m.selKey || m.selKey == "" && r.t != nil && r.t.Status == "failed" {
+			return i
+		}
+	}
+	return max(0, min(m.selIdx, len(rows)-1))
+}
+
+func (m *Model) selectRow(rows []row, i int) {
+	if i < 0 || i >= len(rows) {
+		return
+	}
+	m.selKey, m.selIdx = rowKey(rows[i]), i
+}
+
+// groupHead is the index of the header row of `g`.
+func groupHead(rows []row, g *state.TaskGroup) int {
+	for i, r := range rows {
+		if r.t == nil && r.g.Key == g.Key {
+			return i
+		}
+	}
+	return -1
 }
 
 type (
@@ -98,11 +193,23 @@ func (m Model) Init() tea.Cmd {
 	return tick()
 }
 
+// selected is the selected task; for a group header, the group's first
+// task (a failed or running one, if any) that the filter shows.
 func (m Model) selected() *state.Task {
-	if m.sel < 0 || m.sel >= len(m.st.TaskOrder) {
+	rows := m.rows()
+	if len(rows) == 0 {
 		return nil
 	}
-	return m.st.Tasks[m.st.TaskOrder[m.sel]]
+	r := rows[m.cursor(rows)]
+	if r.t != nil {
+		return r.t
+	}
+	for _, t := range r.g.Tasks {
+		if filters[m.filter].match(t.Status) {
+			return t
+		}
+	}
+	return nil
 }
 
 // Update handles keys, events, the clock and file reads.
@@ -126,21 +233,57 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = ""
 			return m, nil
 		}
+		rows := m.rows()
+		i := m.cursor(rows)
+		var cur row
+		if len(rows) > 0 {
+			cur = rows[i]
+		}
 		switch key {
 		case "q", "ctrl+c":
 			return m, tea.Quit
 		case "down", "j":
-			if m.sel < len(m.st.TaskOrder)-1 {
-				m.sel++
-			}
+			m.selectRow(rows, i+1)
 		case "up", "k":
-			if m.sel > 0 {
-				m.sel--
-			}
+			m.selectRow(rows, i-1)
+		case "pgdown", "ctrl+d":
+			m.selectRow(rows, min(len(rows)-1, i+10))
+		case "pgup", "ctrl+u":
+			m.selectRow(rows, max(0, i-10))
 		case "home", "g":
-			m.sel = 0
+			m.selectRow(rows, 0)
 		case "end", "G":
-			m.sel = len(m.st.TaskOrder) - 1
+			m.selectRow(rows, len(rows)-1)
+		case "enter", "space", "tab":
+			if cur.g != nil && cur.g.Fold() {
+				open := !m.isOpen(cur.g)
+				m.open[cur.g.Key] = open
+				if !open { // fold onto the header
+					m.selKey = "g:" + cur.g.Key
+				}
+			}
+		case "right", "l":
+			if cur.t == nil && cur.g != nil {
+				m.open[cur.g.Key] = true
+			}
+		case "left", "h":
+			if cur.g != nil && cur.g.Fold() {
+				m.open[cur.g.Key] = false
+				m.selKey = "g:" + cur.g.Key
+			}
+		case "+", "=":
+			for _, g := range m.st.TaskGroups() {
+				m.open[g.Key] = true
+			}
+		case "-":
+			for _, g := range m.st.TaskGroups() {
+				m.open[g.Key] = false
+			}
+			if cur.g != nil && cur.g.Fold() {
+				m.selKey = "g:" + cur.g.Key
+			}
+		case "f":
+			m.filter = (m.filter + 1) % len(filters)
 		case "c":
 			if m.client != nil && !m.disconnected && m.st.Run.Status == "running" {
 				m.confirmCancel = true
@@ -153,12 +296,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case eventMsg:
 		m.st.Apply(fleur.Event(msg))
-		cmds := []tea.Cmd{waitEvent(m.client)}
-		// follow the newest task until the user moves the selection
-		if m.sel == len(m.st.TaskOrder)-2 || len(m.st.TaskOrder) == 1 {
-			m.sel = len(m.st.TaskOrder) - 1
-		}
-		return m, tea.Batch(cmds...)
+		return m, waitEvent(m.client)
 	case closedMsg:
 		m.disconnected = true
 		if m.st.Run.Status == "running" {
@@ -311,43 +449,93 @@ func (m Model) steps(width int) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func (m Model) tasks(width, rows int) string {
+// groupSummary counts a group's tasks by status: "✗ 1  ● 8  ◌ 12  ✓ 579".
+func groupSummary(g *state.TaskGroup, plain bool) string {
+	var parts []string
+	for _, st := range []string{"failed", "running", "submitted", "queued", "retried", "cancelled", "succeeded", "cached"} {
+		n := g.Count[st]
+		if n == 0 {
+			continue
+		}
+		p := fmt.Sprintf("%s %d", statusIcon[st], n)
+		if !plain {
+			p = colored(st, p)
+		}
+		parts = append(parts, p)
+	}
+	return strings.Join(parts, "  ")
+}
+
+func (m Model) tasks(width, height int) string {
 	var b strings.Builder
-	b.WriteString(head.Render("Tasks") + "\n")
-	order := m.st.TaskOrder
-	if len(order) == 0 {
-		b.WriteString(dim.Render("(no tasks yet)"))
+	title := head.Render("Tasks")
+	if n := len(m.st.TaskOrder); n > 0 {
+		title += dim.Render(fmt.Sprintf("  %d · showing %s", n, filters[m.filter].name))
+	}
+	b.WriteString(title + "\n")
+	rows := m.rows()
+	if len(rows) == 0 {
+		if len(m.st.TaskOrder) == 0 {
+			b.WriteString(dim.Render("(no tasks yet)"))
+		} else {
+			b.WriteString(dim.Render("(no " + filters[m.filter].name + " tasks · f to change the filter)"))
+		}
 		return b.String()
 	}
-	// a window of `rows` tasks around the selection
+	labelW := max(10, width-38)
+	b.WriteString(dim.Render(fmt.Sprintf("  %-*s %-10s %4s %8s %8s", labelW, "task", "status", "exit",
+		"wall", "peak mem")) + "\n")
+	visible := max(1, height-1) // minus the column header
+	cur := m.cursor(rows)
 	start := 0
-	if m.sel >= rows {
-		start = m.sel - rows + 1
+	if cur >= visible {
+		start = cur - visible + 1
 	}
-	end := min(len(order), start+rows)
-	labelW := max(10, width-44)
+	end := min(len(rows), start+visible)
 	for i := start; i < end; i++ {
-		t := m.st.Tasks[order[i]]
-		exit, wall, rss := "", "", ""
-		if t.Exit != nil {
-			exit = fmt.Sprint(*t.Exit)
-		}
-		if t.Usage != nil {
-			wall = fmt.Sprintf("%.1fs", t.Usage.WallSecs)
-			rss = fmt.Sprintf("%dM", t.Usage.MaxRSSKiB/1024)
+		r := rows[i]
+		var line string
+		if r.t == nil {
+			g := r.g
+			arrow := "▸"
+			if m.isOpen(g) {
+				arrow = "▾"
+			}
+			name := trunc(fmt.Sprintf("%s %s (%d)", arrow, g.Key, len(g.Tasks)), labelW)
+			st := g.Status()
+			if i == cur {
+				line = selSty.Render(fmt.Sprintf("%s %-*s %s", statusIcon[st], labelW, name,
+					groupSummary(g, true)))
+			} else {
+				line = colored(st, statusIcon[st]) + " " + bold.Render(fmt.Sprintf("%-*s", labelW, name)) +
+					" " + groupSummary(g, false)
+			}
 		} else {
-			wall = m.elapsed(t.Start, t.End)
+			t := r.t
+			exit, wall, rss := "", "", ""
+			if t.Exit != nil {
+				exit = fmt.Sprint(*t.Exit)
+			}
+			if t.Usage != nil {
+				wall = fmt.Sprintf("%.1fs", t.Usage.WallSecs)
+				rss = fmt.Sprintf("%dM", t.Usage.MaxRSSKiB/1024)
+			} else {
+				wall = m.elapsed(t.Start, t.End)
+			}
+			indent := strings.Repeat("  ", r.depth)
+			nameW := labelW - len(indent)
+			line = fmt.Sprintf("%s%s %-*s %-10s %4s %8s %8s", indent, statusIcon[t.Status], nameW,
+				trunc(t.Name(), nameW), t.Status, exit, wall, rss)
+			if i == cur {
+				line = selSty.Render(line)
+			} else {
+				line = colored(t.Status, line)
+			}
 		}
-		line := fmt.Sprintf("%s %-*s %-10s %4s %8s %6s", statusIcon[t.Status], labelW,
-			trunc(t.Name(), labelW), t.Status, exit, wall, rss)
-		if i == m.sel {
-			b.WriteString(selSty.Render(line) + "\n")
-		} else {
-			b.WriteString(colored(t.Status, line) + "\n")
-		}
+		b.WriteString(line + "\n")
 	}
-	if len(order) > rows {
-		b.WriteString(dim.Render(fmt.Sprintf("%d–%d of %d", start+1, end, len(order))))
+	if len(rows) > visible {
+		b.WriteString(dim.Render(fmt.Sprintf("%d–%d of %d rows", start+1, end, len(rows))))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -383,14 +571,15 @@ func (m Model) View() tea.View {
 	steps := box.Width(w).Render(m.steps(inner))
 	used := lipgloss.Height(header) + lipgloss.Height(steps) + 2
 	free := max(6, m.height-used)
-	taskRows := max(3, free/2-3)
+	taskRows := max(3, free*3/5-3) // the task list gets more room than stderr
 	tasks := box.Width(w).Render(m.tasks(inner, taskRows))
 	errRows := max(2, m.height-used-lipgloss.Height(tasks)-4)
 	stderr := box.Width(w).Render(m.stderrPane(inner, errRows))
-	help := "↑/↓ select task · q quit"
+	help := "↑/↓ select · enter fold · +/- all · f filter"
 	if (m.client != nil && !m.disconnected || m.modeLabel == "live") && m.st.Run.Status == "running" {
-		help = "↑/↓ select task · c cancel run · q quit"
+		help += " · c cancel run"
 	}
+	help += " · q quit"
 	footer := dim.Render(help)
 	if m.status != "" {
 		footer = bold.Render(m.status) + "  " + footer
