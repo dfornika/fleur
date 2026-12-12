@@ -1,4 +1,11 @@
 *~
+.calva
+.clj-kondo
+.lsp
+test_inputs
+jobs
+fleur.log.edn
+.portal
 pom.xml
 pom.xml.asc
 *.jar
@@ -16,3 +23,4 @@ pom.xml.asc
 /.claude/worktrees/
 /work/
 /.conformance/
+/outputs.json
