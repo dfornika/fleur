@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -36,7 +37,12 @@ type Run struct {
 	Start int64  // epoch ms of its first event (0 if unknown)
 	// ResumedFrom is the id of the run it resumed ("" if none)
 	ResumedFrom string
-	Socket      string // control socket path if the run is live, else ""
+	// From its run-summary event, once it has ended (Status "" if it has
+	// not, or was killed before it could say)
+	Status, Error    string
+	End              int64
+	Executed, Cached int
+	Socket           string // control socket path if the run is live, else ""
 }
 
 // EventsFile is the run's recorded events.
@@ -63,6 +69,14 @@ func Runs(workdir string) ([]Run, error) {
 			if rf, ok := ev.Data["resumed-from"].(map[string]any); ok {
 				r.ResumedFrom, _ = rf["run-id"].(string)
 			}
+		}
+		if ev, ok := lastSummary(r.EventsFile()); ok {
+			r.Status, _ = ev.Data["status"].(string)
+			r.Error, _ = ev.Data["error"].(string)
+			r.End = ev.T
+			n, _ := ev.Data["executed"].(float64)
+			c, _ := ev.Data["cached"].(float64)
+			r.Executed, r.Cached = int(n), int(c)
 		}
 		if b, err := os.ReadFile(filepath.Join(r.Dir, "control.json")); err == nil {
 			var c struct {
@@ -105,6 +119,35 @@ func FindRun(workdir, ref string) (Run, error) {
 		return byPrefix[0], nil
 	}
 	return Run{}, fmt.Errorf("no run %q in %s", ref, workdir)
+}
+
+// lastSummary is the run-summary event near the end of an events file
+// (read from its last 256 KiB only: the summary is among the last events).
+func lastSummary(path string) (Event, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Event{}, false
+	}
+	defer f.Close()
+	const tail = 256 * 1024
+	if fi, err := f.Stat(); err == nil && fi.Size() > tail {
+		f.Seek(fi.Size()-tail, io.SeekStart)
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return Event{}, false
+	}
+	lines := strings.Split(string(b), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !strings.Contains(lines[i], `"run-summary"`) {
+			continue
+		}
+		var ev Event
+		if json.Unmarshal([]byte(lines[i]), &ev) == nil && ev.Event == "run-summary" {
+			return ev, true
+		}
+	}
+	return Event{}, false
 }
 
 func firstEvent(path string) (Event, error) {

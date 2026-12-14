@@ -232,3 +232,32 @@ func TestTaskFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestUpcomingSteps(t *testing.T) {
+	ev := func(seq int64, name string, d map[string]any) fleur.Event {
+		return fleur.Event{Seq: seq, T: seq, Event: name, Data: d}
+	}
+	s := Fold([]fleur.Event{
+		ev(1, "run-start", map[string]any{"name": "r"}),
+		ev(2, "workflow-start", map[string]any{"path": "", "n-steps": float64(3),
+			"steps": []any{"ref", "per", "report"}}),
+		ev(3, "step-start", map[string]any{"path": "ref", "step": "ref"}),
+		ev(4, "step-start", map[string]any{"path": "per", "step": "per"}),
+		ev(5, "workflow-start", map[string]any{"path": "per/0", "n-steps": float64(2),
+			"steps": []any{"qc", "align"}}),
+		ev(6, "workflow-start", map[string]any{"path": "per/1", "n-steps": float64(2),
+			"steps": []any{"qc", "align"}}),
+		ev(7, "step-start", map[string]any{"path": "per/0/qc", "step": "qc"}),
+	})
+	var got []string
+	for _, g := range s.StepGroups() {
+		got = append(got, g.Key+":"+g.Status())
+	}
+	want := "ref:waiting per:waiting per/qc:waiting per/align:pending report:pending"
+	if strings.Join(got, " ") != want {
+		t.Errorf("groups %v, want %s", got, want)
+	}
+	if done, total := s.StepProgress(); done != 0 || total != 5 {
+		t.Errorf("progress %d/%d, want 0/5", done, total)
+	}
+}

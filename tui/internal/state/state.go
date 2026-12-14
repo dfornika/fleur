@@ -91,6 +91,8 @@ type State struct {
 	Executed, Cached, Failed, Retries int
 	StepsTotal, StepsDone             int                 // every step run (scatter jobs count separately)
 	workflowSteps                     map[string]int      // steps per (sub-)workflow, by path without scatter indices
+	workflowOrder                     []string            // those paths, in order of first start
+	workflowNames                     map[string][]string // their steps' names, in run order (workflow-start :steps)
 	producers                         map[string]string   // output file path -> the task (work dir) that made it
 	consumers                         map[string][]string // input file path -> the tasks that read it
 }
@@ -98,7 +100,8 @@ type State struct {
 // New is the empty state.
 func New() *State {
 	return &State{Steps: map[string]*Step{}, Tasks: map[string]*Task{}, workflowSteps: map[string]int{},
-		producers: map[string]string{}, consumers: map[string][]string{}}
+		workflowNames: map[string][]string{},
+		producers:     map[string]string{}, consumers: map[string][]string{}}
 }
 
 // Producer is the task whose output is the file at `path` (or, for a file
@@ -207,6 +210,17 @@ func (s *State) Apply(ev fleur.Event) {
 			s.StepsTotal += int(n)
 			key, _ := stepKey(pathKey(d["path"]))
 			s.workflowSteps[key] = int(n)
+		}
+		if names, ok := d["steps"].([]any); ok {
+			key, _ := stepKey(pathKey(d["path"]))
+			if _, seen := s.workflowNames[key]; !seen {
+				s.workflowOrder = append(s.workflowOrder, key)
+				for _, x := range names {
+					if n, ok := x.(string); ok {
+						s.workflowNames[key] = append(s.workflowNames[key], n)
+					}
+				}
+			}
 		}
 	case "step-start":
 		k := pathKey(d["path"])
@@ -376,9 +390,13 @@ type StepGroup struct {
 	Start, End int64 // first start; last end once every expected run has ended
 }
 
-// Status summarizes the group: failed or cancelled if any run is; running
-// while any run is or more are expected; otherwise its runs' common status.
+// Status summarizes the group: pending if it has not started; failed or
+// cancelled if any run is; running while any run is or more are expected;
+// otherwise its runs' common status.
 func (g *StepGroup) Status() string {
+	if len(g.Steps) == 0 {
+		return "pending"
+	}
 	for _, st := range []string{"failed", "cancelled", "running", "waiting"} {
 		if g.ByStatus[st] > 0 {
 			return st
@@ -396,6 +414,9 @@ func (g *StepGroup) Status() string {
 // Grouped reports whether the group stands for scattered runs (rather than
 // one step).
 func (g *StepGroup) Grouped() bool {
+	if len(g.Steps) == 0 {
+		return false
+	}
 	return len(g.Steps) > 1 || g.Total > 1 || (len(g.Steps) == 1 && g.Key != g.Steps[0].Path)
 }
 
@@ -478,6 +499,32 @@ func (s *State) StepGroups() []*StepGroup {
 		if ended == len(g.Steps) && ended >= g.Total {
 			g.End = last
 		}
+	}
+	// then the steps not started yet, of every (sub-)workflow started so
+	// far (workflow-start lists its steps), in pipeline order: a
+	// sub-workflow's steps right after the step that runs it
+	seen := map[string]bool{}
+	var walk func(wk string)
+	walk = func(wk string) {
+		if seen[wk] {
+			return
+		}
+		seen[wk] = true
+		for _, name := range s.workflowNames[wk] {
+			key := name
+			if wk != "" {
+				key = wk + "/" + name
+			}
+			if byKey[key] == nil {
+				g := &StepGroup{Key: key, ByStatus: map[string]int{}}
+				byKey[key] = g
+				out = append(out, g)
+			}
+			walk(key)
+		}
+	}
+	for _, wk := range s.workflowOrder {
+		walk(wk)
 	}
 	return out
 }

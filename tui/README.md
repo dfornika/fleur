@@ -8,7 +8,9 @@ one is replayed from its recorded `events.jsonl`.
 This is a scaffold: run header and counts, steps with scatter progress (a
 step of a scattered sub-workflow is one row counting its runs:
 `per_sample/align 8/40 · 7 running · 23 waiting`, where waiting runs have
-started but their tasks wait for the executor), a
+started but their tasks wait for the executor; steps not started yet are
+listed dimmed, `· per_sample/merge`, in pipeline order, once their
+workflow has started), a
 task list (columns: task label, [tag](../docs/tags.md), status, exit code,
 time, CPU and peak memory), a detail pane for the selected task, and
 cancelling the run. Time, CPU and memory are measured by GNU time (`.command.usage`, not
@@ -87,7 +89,18 @@ first/last, `enter`/`space` fold or unfold a group, `→/←` (`l/h`) unfold /
 fold (from a task, onto its group), `+`/`-` unfold / fold all, `f` filter,
 `/` search, `t` group by step / by sample, `1`–`6` detail tab, `b` back (after following a link),
 `c` cancel the run (live; asks to confirm), `r` rerun a finished run,
-`R` rerun it from the selected task's step (both ask to confirm), `q` quit.
+`R` rerun it from the selected task's step (both ask to confirm), `o` the
+run picker, `q` quit.
+
+### Run picker
+
+`o` lists the work directory's runs, newest first: status, start time,
+duration and task counts (from each run's `run-summary` event; a run with
+no summary and no socket was killed: `stopped`). Reruns (runs that resumed
+another) are indented under the run they resumed, `↻ boring_mirzakhani`,
+so a fix-and-rerun chain reads top to bottom. `enter` or a click opens a
+run (live through its socket, else replayed); `esc` goes back. The list
+refreshes every second while open.
 
 ### Rerun
 
@@ -105,6 +118,7 @@ directory, and the TUI switches to it as soon as its control socket is up.
 
 ```
 main.go              flags, find the run, live (socket) or replay (events.jsonl)
+internal/ui/picker.go  the run picker (o)
 internal/fleur       run discovery (.fleur/runs/*), events.jsonl, the socket client
 internal/state       folds events into the view's state (a mirror of fleur.events)
 internal/ui          the Bubble Tea model: Update (keys, events, clock) and View

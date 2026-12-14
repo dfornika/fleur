@@ -44,6 +44,10 @@ type Model struct {
 	confirm       string // "cancel" or "rerun": waiting for y/n
 	rerunFrom     string // the step glob to rerun from ("" = just resume)
 	rerunning     bool   // a rerun is starting
+	picking       bool   // the run picker is shown (o)
+	runs          []fleur.Run
+	runDepth      []int // the picker's indentation per run (reruns under their run)
+	pick          int   // the picker's selection
 	disconnected  bool
 	status        string // a transient message for the footer
 	now           time.Time
@@ -186,6 +190,7 @@ type (
 		run    fleur.Run
 		client *fleur.Client
 		st     *state.State
+		note   string // for the footer
 	}
 	rerunFailedMsg string
 )
@@ -229,14 +234,15 @@ func (m Model) rerun() tea.Cmd {
 		if err != nil {
 			return rerunFailedMsg(err.Error())
 		}
+		note := "rerunning " + run.Name + " as " + nr.Name
 		if c, err := fleur.Connect(nr, "fleur-tui"); err == nil {
-			return switchMsg{run: nr, client: c}
+			return switchMsg{run: nr, client: c, note: note}
 		}
 		evs, err := fleur.ReadEvents(nr.EventsFile()) // it finished already
 		if err != nil {
 			return rerunFailedMsg("cannot read the rerun's events: " + err.Error())
 		}
-		return switchMsg{run: nr, st: state.Fold(evs)}
+		return switchMsg{run: nr, st: state.Fold(evs), note: note}
 	}
 }
 
@@ -313,6 +319,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.status = ""
 			return m, nil
+		}
+		if m.picking {
+			return m.pickerKey(key)
 		}
 		if m.searching {
 			switch key {
@@ -394,6 +403,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.status = "cancel this run? (y/n)"
 			}
 			return m, nil
+		case "o":
+			m.picking, m.status = true, ""
+			return m, m.loadRuns()
 		case "r":
 			if m.canRerun() {
 				m.confirm, m.rerunFrom = "rerun", ""
@@ -410,11 +422,22 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.loadDetail()
 	case tea.MouseClickMsg:
+		if mm := msg.Mouse(); mm.Button == tea.MouseLeft && m.picking {
+			return m.pickerClick(mm.Y)
+		}
 		if mm := msg.Mouse(); mm.Button == tea.MouseLeft && m.confirm == "" {
 			m.click(mm.X, mm.Y)
 			return m, m.loadDetail()
 		}
 	case tea.MouseWheelMsg:
+		if m.picking {
+			if msg.Mouse().Button == tea.MouseWheelDown {
+				m.pick = min(m.pick+1, max(0, len(m.runs)-1))
+			} else if msg.Mouse().Button == tea.MouseWheelUp {
+				m.pick = max(m.pick-1, 0)
+			}
+			return m, nil
+		}
 		switch mm := msg.Mouse(); mm.Button {
 		case tea.MouseWheelDown:
 			m.wheel(mm.Y, 3)
@@ -434,11 +457,25 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		nm := New(msg.run, msg.client, msg.st)
 		nm.width, nm.height, nm.now = m.width, m.height, m.now
 		nm.filter, nm.bySample = m.filter, m.bySample
-		nm.status = "rerunning " + m.run.Name + " as " + msg.run.Name
+		nm.status = msg.note
 		if msg.client != nil {
 			return nm, tea.Batch(waitEvent(msg.client), nm.loadDetail())
 		}
 		return nm, nm.loadDetail()
+	case runsMsg:
+		if msg.err != nil {
+			m.status = msg.err.Error()
+		}
+		keep := m.run.ID // the run selected before a refresh, else the one shown
+		if m.pick < len(msg.runs) && len(m.runs) > 0 && m.pick < len(m.runs) {
+			keep = m.runs[m.pick].ID
+		}
+		m.runs, m.runDepth, m.pick = msg.runs, msg.depth, 0
+		for i, r := range m.runs {
+			if r.ID == keep {
+				m.pick = i
+			}
+		}
 	case rerunFailedMsg:
 		m.rerunning = false
 		m.status = string(msg)
@@ -454,6 +491,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.now = time.Time(msg)
 		cmds := []tea.Cmd{tick()}
 		cmds = append(cmds, m.loadDetail())
+		if m.picking { // runs start and end: keep the list current
+			cmds = append(cmds, m.loadRuns())
+		}
 		return m, tea.Batch(cmds...)
 	case fileMsg:
 		m.text, m.missing, m.textFor = msg.text, msg.missing, msg.key
@@ -482,6 +522,7 @@ var (
 	statusIcon = map[string]string{
 		"running": "●", "submitted": "○", "queued": "◌", "succeeded": "✓", "done": "✓",
 		"cached": "↺", "skipped": "–", "waiting": "◌", "failed": "✗", "cancelled": "⊘", "retried": "↻",
+		"pending": "·",
 	}
 )
 
@@ -509,7 +550,12 @@ func (m Model) elapsed(start, end int64) string {
 		return ""
 	}
 	if end == 0 {
-		end = m.now.UnixMilli()
+		// now, but never before the latest event (the clock ticks once a
+		// second; a step that started since would show no time)
+		end = max(m.now.UnixMilli(), m.st.Updated)
+		if m.st.Run.End > 0 { // the run is over: what was cut off stopped with it
+			end = m.st.Run.End
+		}
 	}
 	return dur(end - start)
 }
@@ -620,8 +666,12 @@ func (m Model) stepLines(width int) []string {
 	// a step of a scattered sub-workflow runs once per scatter job: one row
 	// per step, with its runs counted ("per_sample/qc 31/40 · 8 running")
 	for _, g := range m.st.StepGroups() {
-		r := stepRow{status: g.Status(), path: g.Key, elapsed: m.elapsed(g.Start, g.End)}
-		if !g.Grouped() {
+		r := stepRow{status: g.Status(), path: g.Key}
+		if r.status != "pending" {
+			r.elapsed = m.elapsed(g.Start, g.End)
+		}
+		if r.status == "pending" { // not started: no runs to show
+		} else if !g.Grouped() {
 			st := g.Steps[0]
 			r.status, r.path = st.Status, st.Path
 			if st.ScatterN > 0 {
@@ -646,6 +696,10 @@ func (m Model) stepLines(width int) []string {
 	pathW = min(pathW, max(12, width-2-progW-elW-4)) // the path wins over the counts
 	var out []string
 	for _, r := range rows {
+		if r.status == "pending" { // upcoming: dimmed, no columns
+			out = append(out, dim.Render(statusIcon["pending"]+" "+r.path))
+			continue
+		}
 		line := colored(r.status, statusIcon[r.status]) + " " + padR(r.path, pathW) +
 			"  " + padL(r.prog, progW) + "  " + dim.Render(padL(r.elapsed, elW))
 		var slots []string
@@ -1274,22 +1328,29 @@ func (m Model) View() tea.View {
 	steps := box.Width(w).Render(fit(m.steps(inner, l.stepRows), 1+l.stepRows, inner))
 	tasks := box.Width(w).Render(fit(m.tasks(inner, l.taskRows), 2+l.taskRows, inner))
 	detail := box.Width(w).Render(fit(m.detailPane(inner, l.detailRows), 1+l.detailRows, inner))
-	help := "click to select/fold · scroll · ↑/↓ · enter fold · / search · f show · t group · 1-6 tab"
+	help := "↑/↓ select · enter fold · / search · f show · t group · 1-6 tab"
 	if (m.client != nil && !m.disconnected || m.modeLabel == "live") && m.st.Run.Status == "running" {
 		help += " · c cancel run"
 	}
 	if m.canRerun() {
 		help += " · r rerun · R from step"
 	}
-	help += " · q quit"
+	help += " · o runs · q quit"
 	footer := dim.Render(help)
+	if m.picking {
+		footer = dim.Render("↑/↓ select · enter or click open · esc back · q quit")
+	}
 	if m.searching {
 		footer = dim.Render("typing a search · enter or click elsewhere to keep it · esc to clear it")
 	}
 	if m.status != "" {
 		footer = bold.Render(m.status) + "  " + footer
 	}
-	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, header, steps, tasks, detail, truncANSI(footer, w)))
+	body := []string{header, steps, tasks, detail}
+	if m.picking {
+		body = []string{header, box.Width(w).Render(m.pickerView(inner))}
+	}
+	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, append(body, truncANSI(footer, w))...))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = "fleur · " + m.run.Name
