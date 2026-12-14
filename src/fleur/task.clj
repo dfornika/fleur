@@ -404,6 +404,21 @@
          :when (java.nio.file.Files/isSymbolicLink (.toPath (io/file dest)))]
      {:host src :container src :mode "rw"})))
 
+(defn- staged-container-paths
+  "For InitialWorkDir entries staged from inputs (`staged`: source path ->
+   staged host path): source path -> the staged copy's path in the container
+   (under the container outdir, or an absolute entryname's mount point)."
+  [staged host-out c-out]
+  (let [abs (into {} (map (juxt :host :container)) (:fleur/absolute-entries (meta staged)))
+        prefix (str host-out "/")]
+    (into {}
+          (keep (fn [[src dest]]
+                  (cond
+                    (contains? abs dest)           [src (abs dest)]
+                    (= dest host-out)              [src c-out]
+                    (str/starts-with? dest prefix) [src (str c-out "/" (subs dest (count prefix)))])))
+          staged)))
+
 (defn build
   "Build the task for a prepared `tool` within the run context in `opts`: hash
    it, prepare its work directory, stage InitialWorkDir entries (and inputs, with
@@ -471,8 +486,6 @@
                                               (:container-opts opts))))
             c-runtime (assoc runtime :outdir (:outdir spec) :tmpdir (:tmpdir spec))
             host-ctx (clt/evaluation-context tool runtime)
-            c-tool (docker/remap-tool-paths tool (:path-map spec))
-            c-ctx (clt/evaluation-context c-tool c-runtime)
             ;; InitialWorkDirRequirement stages onto the HOST outdir, so File
             ;; sources resolve to host paths; runtime.* references are consumed
             ;; inside the container, so use the container runtime there.
@@ -480,6 +493,12 @@
             staged (stg/initial-work-dir! tool host-out (assoc host-ctx :runtime c-runtime) js?
                                           (when (container-required? tool) (wd/path dir :iwd)))
             spec (update spec :mounts into (iwd-mounts staged))
+            ;; inputs staged by InitialWorkDir refer to the staged copies (as in
+            ;; cwltool), at their in-container paths; the rest to their mounts
+            c-tool (docker/remap-tool-paths
+                    tool (merge (:path-map spec)
+                                (staged-container-paths staged host-out (:outdir spec))))
+            c-ctx (clt/evaluation-context c-tool c-runtime)
             built (clt/build-command-line c-tool c-ctx)
             ;; CWL: HOME = runtime.outdir, TMPDIR = runtime.tmpdir (container
             ;; side); EnvVarRequirement may override them

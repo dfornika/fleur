@@ -5,6 +5,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [fleur.command-line-tool :as clt]
+            [fleur.container :as container]
             [fleur.engine :as engine]
             [fleur.process :as process]
             [fleur.task :as task]
@@ -142,3 +143,27 @@
       (is (= {:ram 128} (task/escalated-resources r nil (task/escalate nil :oom policy))))
       (is (= {:time-limit 150} (task/escalated-resources r nil (task/escalate nil :timeout policy))))
       (is (= {:ram 128} (task/escalated-resources {:ram 64} {:memory 2.0} {:memory 4.0}))))))
+
+(deftest container-iwd-staged-input-test
+  (testing "in a container, an input staged by InitialWorkDir refers to the
+            staged copy in the outdir (bio-cwl-tools BWA-Mem2-index), not to
+            its read-only input mount"
+    (let [workdir (str (wd/create-temp-workdir))
+          in (doto (io/file workdir "ref.fa") (spit ">x\nACGT\n"))
+          other (doto (io/file workdir "reads.fq") (spit "@r\nACGT\n+\nIIII\n"))
+          tool {:class "CommandLineTool"
+                :requirements [{:class "DockerRequirement" :dockerPull "img"}
+                               {:class "InitialWorkDirRequirement" :listing ["$(inputs.ref)"]}]
+                :baseCommand ["index"]
+                :arguments ["$(inputs.ref)"]
+                :inputs {:ref {:type "File"}
+                         :reads {:type "File" :inputBinding {:position 1}}}
+                :outputs {}}
+          prepared (clt/prepare tool {:ref {:class "File" :path (.getPath in)}
+                                      :reads {:class "File" :path (.getPath other)}} {})
+          argv (with-redefs [container/prepare! identity]
+                 (engine/with-run {:workdir workdir :container-engine :docker}
+                   (fn [opts] (get-in (task/build prepared opts) [:task :argv]))))]
+      (is (= "/var/spool/cwl/ref.fa" (nth argv 1)))
+      (is (str/starts-with? (nth argv 2) "/var/lib/cwl/inputs/")
+          "other inputs keep their mounts"))))

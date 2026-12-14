@@ -381,35 +381,38 @@
   "Load and preprocess a CWL file with cwljava, returning a Fleur-style map.
    This mirrors cwljava's own file loading (YAML via its YamlUtils, then
    loadDocument(Map, uri, options)) so that oversized integers can be fixed
-   first. A `#fragment` on `f` selects a process from a `$graph` document."
-  [f]
-  (let [[path fragment] (str/split (str f) #"#" 2)
-        file (io/file path)
-        uri (str (.toUri (.toPath (.getAbsoluteFile file))))
-        cls #(Class/forName (str "org.commonwl.cwlsdk.cwl1_2.utils." %))
-        _ (root-loader)
-        doc (unwrap-invocation
-             #(clojure.lang.Reflector/invokeStaticMethod
-               (cls "YamlUtils") "mapFromString" (object-array [(slurp file)])))
-        _ (fix-big-integers! doc)
-        opts (-> (clojure.lang.Reflector/invokeConstructor (cls "LoadingOptionsBuilder") (object-array []))
-                 (clojure.lang.Reflector/invokeInstanceMethod "setFileUri" (object-array [uri]))
-                 (clojure.lang.Reflector/invokeInstanceMethod "build" (object-array [])))
-        _ (.put ^java.util.Map (let [fld (.getDeclaredField (class opts) "idx")]
-                                    (.setAccessible fld true)
-                                    (.get fld opts)) uri doc)
-        loaded (unwrap-invocation
-                #(clojure.lang.Reflector/invokeStaticMethod
-                  (root-loader) "loadDocument" (object-array [doc uri opts])))
-        namespaces (when (instance? java.util.Map doc)
-                     (let [ns (.get ^java.util.Map doc "$namespaces")]
-                       (when (instance? java.util.Map ns)
-                         (into {} (map (fn [[k v]] [(str k) (str v)]) ns)))))]
-    (cond-> (adapt loaded fragment)
-      (seq namespaces) (assoc :fleur/namespaces namespaces)
+   first. A `#fragment` on `f` selects a process from a `$graph` document.
+   `:uri` loads the file as that document URI (a downloaded remote document,
+   so its relative references resolve against the remote location)."
+  ([f] (cwljava-load-file f nil))
+  ([f {base-uri :uri}]
+   (let [[path fragment] (str/split (str f) #"#" 2)
+         file (io/file path)
+         uri (or base-uri (str (.toUri (.toPath (.getAbsoluteFile file)))))
+         cls #(Class/forName (str "org.commonwl.cwlsdk.cwl1_2.utils." %))
+         _ (root-loader)
+         doc (unwrap-invocation
+              #(clojure.lang.Reflector/invokeStaticMethod
+                (cls "YamlUtils") "mapFromString" (object-array [(slurp file)])))
+         _ (fix-big-integers! doc)
+         opts (-> (clojure.lang.Reflector/invokeConstructor (cls "LoadingOptionsBuilder") (object-array []))
+                  (clojure.lang.Reflector/invokeInstanceMethod "setFileUri" (object-array [uri]))
+                  (clojure.lang.Reflector/invokeInstanceMethod "build" (object-array [])))
+         _ (.put ^java.util.Map (let [fld (.getDeclaredField (class opts) "idx")]
+                                  (.setAccessible fld true)
+                                  (.get fld opts)) uri doc)
+         loaded (unwrap-invocation
+                 #(clojure.lang.Reflector/invokeStaticMethod
+                   (root-loader) "loadDocument" (object-array [doc uri opts])))
+         namespaces (when (instance? java.util.Map doc)
+                      (let [ns (.get ^java.util.Map doc "$namespaces")]
+                        (when (instance? java.util.Map ns)
+                          (into {} (map (fn [[k v]] [(str k) (str v)]) ns)))))]
+     (cond-> (adapt loaded fragment)
+       (seq namespaces) (assoc :fleur/namespaces namespaces)
       ;; ontologies (`$schemas`) may relate formats: see fleur.validate
-      (and (instance? java.util.Map doc) (.get ^java.util.Map doc "$schemas"))
-      (assoc :fleur/schemas true))))
+       (and (instance? java.util.Map doc) (.get ^java.util.Map doc "$schemas"))
+       (assoc :fleur/schemas true)))))
 
 (defn cwljava-load-map
   "Preprocess an already-parsed CWL document map with cwljava."
@@ -449,11 +452,13 @@
   "Read and preprocess a CWL file. With `:backend :cwljava` (default), cwljava
    loads and fully preprocesses it. With `:backend :clojure`, parses the YAML and
    applies the native subset (basedir defaults to the file's directory). With
-   `:backend :schema-salad-tool`, delegates to schema-salad-tool."
+   `:backend :schema-salad-tool`, delegates to schema-salad-tool. `:uri`
+   (cwljava only) is the document's URI when it differs from the file's, as
+   for a downloaded remote document."
   ([f] (preprocess-file f {}))
   ([f {:keys [backend] :or {backend default-backend} :as opts}]
    (case backend
-     :cwljava (cwljava-load-file f)
+     :cwljava (cwljava-load-file f (select-keys opts [:uri]))
      :clojure (let [basedir (or (:basedir opts) (some-> (io/file f) .getAbsoluteFile .getParent))]
                 (preprocess (yaml/parse-string (slurp f)) (assoc opts :backend :clojure :basedir basedir)))
      :schema-salad-tool (schema-salad/preprocess-via-shell f)

@@ -18,6 +18,7 @@
             [fleur.expression :as expr]
             [fleur.log :as log]
             [fleur.preprocess :as pre]
+            [fleur.remote :as remote]
             [fleur.process :as process]
             [fleur.staging :as stg]
             [fleur.types :as types]
@@ -298,7 +299,8 @@
 
 (defn- step-process
   "The process a step runs: an inline process map, or a CWL file referenced by
-   `run` (loaded and preprocessed via `fleur.preprocess`). `opts` may carry a
+   `run` (loaded and preprocessed via `fleur.preprocess`; an http(s) URL is
+   downloaded first, see `fleur.remote`). `opts` may carry a
    `:backend` for preprocessing referenced files."
   [step basedir opts]
   (let [run (:run step)]
@@ -307,6 +309,14 @@
       ;; Steps now load concurrently; serialize document loading, as the
       ;; preprocessing backends (cwljava, schema-salad) aren't known to be
       ;; thread-safe.
+      ;; A URL (e.g. a bio-cwl-tools tool) is downloaded into the work
+      ;; dir and loaded as that URL (fleur.remote).
+      (remote/remote? run)
+      (locking preprocess-lock
+        (let [{:keys [path uri]} (remote/resolve-ref
+                                  run {:workdir (:workdir opts)
+                                       :run-key (:session-id opts)})]
+          (pre/preprocess-file path (assoc (select-keys opts [:backend]) :uri uri))))
       (string? run) (locking preprocess-lock
                       (pre/preprocess-file (run-ref->path run basedir)
                                            (select-keys opts [:backend])))

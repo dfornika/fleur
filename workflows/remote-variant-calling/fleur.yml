@@ -1,0 +1,4 @@
+# Run config for the bio-cwl-tools demo (pass with `-c`): the tools' resource
+# hints ask for 10-20 GB each; the 10 kb test data needs far less.
+steps:
+  "*": {cpus: 2, mem: 2G}
