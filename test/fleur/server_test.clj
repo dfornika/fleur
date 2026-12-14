@@ -60,7 +60,7 @@
 
 (def ^:private slow-tool
   {:class "CommandLineTool"
-   :baseCommand ["sh" "-c" "echo started >&2; sleep 2; echo done > out.txt"]
+   :baseCommand ["sh" "-c" "echo started >&2; sleep 3; echo done > out.txt"]
    :inputs {} :outputs {:out {:type "File" :outputBinding {:glob "out.txt"}}}})
 
 (deftest protocol-test
@@ -83,6 +83,9 @@
         (let [r (call c events "subscribe" {:since 0})]
           (is (pos? (get-in r [:result :seq])))))
       (testing "snapshot: the live state"
+        ;; the socket comes up before the task is built: wait for its
+        ;; task-start, so the snapshot isn't racing it
+        (is (wait-for #(seq (:tasks (api/state h))) 20000) "the task starts")
         (let [{:keys [result]} (call c events "snapshot" {})]
           (is (= "running" (get-in result [:state :run :status])))
           (is (= 1 (count (get-in result [:state :tasks]))))))
@@ -90,7 +93,8 @@
         (let [{:keys [result]} (call c events "nav" {:path ["tasks"]})
               [k v] (first (:value result))
               ;; JSON object keys come back as keywords; a work dir path has '/'
-              dir (subs (str k) 1)]
+              dir (if k (subs (str k) 1) "")]
+          (is (some? k) "nav lists the task")
           (is (= {:$coll "map" :count 1}
                  (get-in (call c events "nav" {:path [] :depth 1}) [:result :value :tasks]))
               "below depth, collections are summarized")
@@ -99,7 +103,7 @@
           (let [files (:result (call c events "nav" {:path ["tasks" dir "files"]}))]
             (is (contains? (:value files) :command.sh)))
           (is (str/includes? (:value (:result (call c events "nav" {:path ["tasks" dir "files" "command.sh"]})))
-                             "sleep 2"))
+                             "sleep 3"))
           (testing "read: page/tail a work-dir file"
             (is (wait-for #(.exists (io/file dir ".command.err")) 5000))
             (let [{:keys [result]} (call c events "read" {:path (str dir "/.command.err") :offset -100})]

@@ -58,6 +58,12 @@ Values are parsed by declared type:
   the same name.
 - Every problem is reported at once (unknown flags with a did-you-mean,
   missing files, bad numbers, missing required inputs), before anything runs.
+- **File formats:** a File with no `format` gets the one format its input
+  (or record field) declares, e.g. `format: edam:format_1929`, however the
+  input object was built (flags, samplesheet or job file). Tools such as
+  bio-cwl-tools use `$(inputs.x.format)` for their outputs, so declaring the
+  format on the workflow input is enough. An input that lists several formats
+  leaves the File without one.
 
 ## Samplesheets
 

@@ -1,0 +1,4 @@
+id,r1,r2
+sampleA,../test-data/short-reads/fastq/sampleA_R1.fastq.gz,../test-data/short-reads/fastq/sampleA_R2.fastq.gz
+sampleB,../test-data/short-reads/fastq/sampleB_R1.fastq.gz,../test-data/short-reads/fastq/sampleB_R2.fastq.gz
+sampleC,../test-data/short-reads/fastq/sampleC_R1.fastq.gz,../test-data/short-reads/fastq/sampleC_R2.fastq.gz

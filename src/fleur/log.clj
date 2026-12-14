@@ -692,6 +692,22 @@
             {:level :warn :data data
              :msg (str "! " message)}))
 
+(defn remote-fetched!
+  "A remote CWL document (a step's `run:` URL) was downloaded."
+  [{:keys [url path] :as data}]
+  (events/record! ::remote-fetched data)
+  (t/event! ::remote-fetched
+            {:level :debug :data data
+             :msg (str "fetched " url " → " path)}))
+
+(defn remote-warning!
+  "A remote CWL document could not be downloaded; an earlier copy is used."
+  [{:keys [message] :as data}]
+  (events/record! ::remote-warning data)
+  (t/event! ::remote-warning
+            {:level :warn :data data
+             :msg (str "! " message)}))
+
 (defn run-outputs!
   "A top-level run succeeded with this output object (after publishing):
    recorded in the event log so a past run's result can be recovered."

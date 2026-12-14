@@ -256,7 +256,7 @@
       "image-ready"
       (update-in state [:images (str (:image d))] merge {:status :ready :path (:path d) :end t})
 
-      ("config-warning" "cache-warning" "executor-warning")
+      ("config-warning" "cache-warning" "executor-warning" "remote-warning")
       (warn state t (keyword (str/replace (name event) #"-warning$" "")) (:message d))
 
       "resources-clamped"

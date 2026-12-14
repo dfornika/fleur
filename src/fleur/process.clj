@@ -8,6 +8,7 @@
             [fleur.expression-tool :as et]
             [fleur.preprocess :as pre]
             [fleur.staging :as stg]
+            [fleur.types :as types]
             [fleur.validate :as validate]))
 
 (defn req->class-map
@@ -70,12 +71,64 @@
    (validate/check-versions! (first (str/split (str f) #"#" 2)))
    (pre/preprocess-file f (select-keys opts [:backend :basedir]))))
 
+(defn- declared-format
+  "A parameter's `format` when it names exactly one format (not an
+   expression)."
+  [spec]
+  (let [f (:format spec)
+        f (if (and (sequential? f) (= 1 (count f))) (first f) f)]
+    (when (and (string? f) (not (re-find #"\$[({]" f))) f)))
+
+(defn- with-formats
+  "`v` with `fmt` set on each File that has no `format`, descending into
+   arrays (the parameter's format applies to the items) and records (each
+   field's own declared format)."
+  [v fmt t defs]
+  (let [members (types/non-null-members (types/resolve-type t defs))]
+    (cond
+      (and (map? v) (= "File" (some-> (:class v) name)))
+      (cond-> v (and fmt (nil? (:format v))) (assoc :format fmt))
+
+      (sequential? v)
+      (let [items (some #(when (= "array" (types/kind % defs)) (types/array-items % defs)) members)]
+        (mapv #(with-formats % fmt items defs) v))
+
+      (map? v)
+      (let [rec (some #(when (= "record" (types/kind % defs)) %) members)]
+        (reduce (fn [m f]
+                  (let [k (some #(when (contains? m %) %) [(keyword (:name f)) (:name f)])]
+                    (cond-> m
+                      k (update k with-formats (declared-format f) (:type f) defs))))
+                v (when rec (types/record-fields rec defs))))
+
+      :else v)))
+
+(defn default-formats
+  "Give each top-level input File without a `format` the single format its
+   input parameter (or record field) declares. Tools such as bio-cwl-tools
+   declare EDAM formats and use `$(inputs.x.format)` for their outputs; cwltool
+   would reject such a File, Fleur checks formats leniently and fills them in."
+  [doc provided-inputs]
+  (let [defs (types/schema-defs doc)
+        specs (:inputs doc)
+        spec-of (fn [k] (if (map? specs)
+                          (or (get specs (keyword (name k))) (get specs (name k)))
+                          (some #(when (= (name k) (types/shortname (:id %))) %) specs)))]
+    (if-not (map? provided-inputs)
+      provided-inputs
+      (into (empty provided-inputs)
+            (map (fn [[k v]]
+                   (let [spec (spec-of k)]
+                     [k (if spec (with-formats v (declared-format spec) (:type spec) defs) v)])))
+            provided-inputs))))
+
 (defn run-loaded
   "Run a process from `load-document` against `provided-inputs`."
   [doc provided-inputs opts]
   (run doc
        ;; job File formats may use the document's $namespaces prefixes
-       (stg/expand-formats provided-inputs (:fleur/namespaces doc))
+       (-> (stg/expand-formats provided-inputs (:fleur/namespaces doc))
+           (->> (default-formats doc)))
        opts))
 
 (defn run-file

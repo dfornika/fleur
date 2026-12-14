@@ -244,7 +244,17 @@ The codebase is organized into these namespaces:
   the workflow outputs, inherits requirements/hints onto steps (process >
   step > workflow; requirements beat hints), and
   resolves each step's `run` (an inline process, or a CWL file reference —
-  including the `file://` URIs cwljava produces — loaded via `fleur.preprocess`).
+  including the `file://` URIs cwljava produces — loaded via `fleur.preprocess`;
+  an `http(s)://` URL is downloaded first via `fleur.remote`).
+- `fleur.remote`: remote `run:` references (e.g. bio-cwl-tools tools by URL).
+  `fetch!` downloads a URL once per run (keyed by session id) into
+  `<workdir>/.fleur/remote/<hh>/<rest-of-sha256(url)>/<basename>` (atomic
+  write; retries network errors/429/5xx, fails at once on other 4xx); when a
+  download fails and an earlier copy exists it is used with a
+  `remote-warning` (offline `--resume`). The copy is loaded by cwljava *as
+  the URL* (`preprocess-file`'s `:uri`), so relative `run:`/`$import` inside
+  it resolve remotely. Events: `remote-fetched` (debug), `remote-warning`.
+  Only step `run:` refs; the top-level document must be a local file.
 - `fleur.inputs`: builds the input object without a job file (see
   `docs/inputs.md`): flags named after the document's inputs, parsed by type
   (`parse-args` → `flag-values`; booleans `--x`/`--no-x`, arrays take several
@@ -429,7 +439,9 @@ hashing, output validation, failed tasks, concurrent runs, history), and
 history, cancel), `fleur.server-test` (protocol over a real socket: hello,
 subscribe backlog + live, snapshot, nav, read, errors, cancel, schema drift),
 `fleur.rerun-test` (fail → fix → rerun, `:from`, `retry!`,
-input overrides, past-run rerun, task lookup), `fleur.events-test` (reducer, JSON round trip, replay = live state,
+input overrides, past-run rerun, task lookup), `fleur.remote-test` (remote
+`run:` over a local HTTP server: relative refs, cache, offline fallback,
+retries, 404; default input formats), `fleur.events-test` (reducer, JSON round trip, replay = live state,
 failed/resumed/concurrent runs), `fleur.inputs-test` (flags, samplesheets, discovery,
 templates, and a samplesheet-driven run recording `inputs.json`);
 `fleur.workflow-test` also covers scheduler concurrency
@@ -482,7 +494,11 @@ indented under the run they resumed; status/counts from each run's last
 `variant-calling/` (bwa/samtools/bcftools, one sample), `read-qc/` (host
 python only; scatter over sample records, `cwl.output.json`; also a benchmark
 case) and `multi-sample-variant-calling/` (index once, per-sample
-sub-workflow scattered over records, joint calling, truth scoring). `demo/`
+sub-workflow scattered over records, joint calling, truth scoring), and
+`remote-variant-calling/` (every step a bio-cwl-tools tool referenced by URL
+at a pinned commit: fastp, bwa-mem2, samtools, lofreq, multiqc; paired
+samples only, as fastp.cwl fails on a null `fastq2`; `fleur.yml` scales the
+tools' resource hints down). `demo/`
 is a pipeline-shaped workflow of fake host-`python3` tools for watching runs
 (TUI, the live progress view) and the fix-and-rerun loop (a TUI proving ground:
 nested scatter over samples then regions, `when`-skipped steps, `pickValue`,
@@ -671,7 +687,13 @@ This is the algorithm `build-command-line` implements (a port of cwltool's
 - **InitialWorkDirRequirement** follows CWL v1.2/cwltool (expressions yielding
   Files/Dirents/arrays/null, JSON-serialized non-string entries, entrynames in
   subdirectories); entries are copied, and input Files staged this way are
-  re-pointed at the staged copy (`stg/remap-paths`).
+  re-pointed at the staged copy (`stg/remap-paths`; under a container at the
+  copy's in-container path, `staged-container-paths` in `fleur.task`, so e.g.
+  `bwa-mem2 index $(inputs.sequences)` writes next to the staged copy).
+- **Default formats** (`fleur.process/default-formats`, in `run-loaded`): a
+  top-level input File with no `format` gets the single format its input
+  parameter or record field declares (cwltool would reject it); bio-cwl-tools
+  tools rely on `$(inputs.x.format)`.
 - **Done**: `loadContents` on File inputs (top-level or `inputBinding`, first
   64 KiB) and on output `outputBinding` (incl. `outputEval`); `EnvVarRequirement`
   (exported by `.command.run` locally, `docker run --env` in a container);
