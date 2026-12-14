@@ -1,11 +1,13 @@
 package ui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -440,7 +442,7 @@ func TestRerunKeys(t *testing.T) {
 	}
 
 	// the switch to the new run, and events of the old client dropped
-	next, _ := m.Update(switchMsg{run: fleur.Run{Name: "second"}, st: m.st})
+	next, _ := m.Update(switchMsg{run: fleur.Run{Name: "second"}, st: m.st, note: "rerunning test as second"})
 	m = next.(Model)
 	if m.run.Name != "second" || !strings.Contains(m.status, "rerunning test as second") {
 		t.Errorf("switch: run %q status %q", m.run.Name, m.status)
@@ -448,5 +450,72 @@ func TestRerunKeys(t *testing.T) {
 	old := &fleur.Client{}
 	if next, _ = m.Update(closedMsg{old}); next.(Model).disconnected {
 		t.Error("the old run's connection closing marked the new one disconnected")
+	}
+}
+
+func TestTreeOrder(t *testing.T) {
+	runs := []fleur.Run{ // oldest first, as fleur.Runs lists them
+		{ID: "a", Name: "a", Start: 1},
+		{ID: "b", Name: "b", Start: 2},
+		{ID: "a2", Name: "a2", Start: 3, ResumedFrom: "a"},
+		{ID: "c", Name: "c", Start: 4, ResumedFrom: "gone"}, // its run was deleted
+		{ID: "a3", Name: "a3", Start: 5, ResumedFrom: "a2"},
+	}
+	rs, depth := treeOrder(runs)
+	var got []string
+	for i, r := range rs {
+		got = append(got, fmt.Sprintf("%s:%d", r.Name, depth[i]))
+	}
+	if want := "a:0 a2:1 a3:2 c:0 b:0"; strings.Join(got, " ") != want {
+		t.Errorf("order %v, want %s", got, want)
+	}
+}
+
+func TestPicker(t *testing.T) {
+	m := replayModel(t)
+	m.run = fleur.Run{ID: "b", Name: "b"}
+	m = press(m, "o")
+	if !m.picking {
+		t.Fatal("o did not open the picker")
+	}
+	rs, depth := treeOrder([]fleur.Run{
+		{ID: "a", Name: "first_run", Start: 1, Status: "failed", Executed: 3, Cached: 1},
+		{ID: "b", Name: "second_run", Start: 2, ResumedFrom: "a", Status: "succeeded"},
+	})
+	next, _ := m.Update(runsMsg{runs: rs, depth: depth})
+	m = next.(Model)
+	if m.pick != 1 {
+		t.Errorf("the picker starts on %d, not on the run shown", m.pick)
+	}
+	out := plain(m)
+	for _, want := range []string{"Runs", "✗ first_run", "↻ second_run", "failed", "3 executed, 1 cached",
+		"◀ shown", "esc back"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("picker lacks %q:\n%s", want, out)
+		}
+	}
+	if m = press(m, "enter"); m.picking || m.status != "" {
+		t.Errorf("enter on the run shown: picking %v status %q", m.picking, m.status)
+	}
+	m = press(m, "o")
+	next, _ = m.Update(runsMsg{runs: rs, depth: depth})
+	m = press(next.(Model), "k")
+	var cmd tea.Cmd
+	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m = next.(Model); m.picking || cmd == nil || !strings.Contains(m.status, "opening first_run") {
+		t.Errorf("enter on another run: picking %v status %q", m.picking, m.status)
+	}
+	m = press(m, "o", "esc")
+	if m.picking {
+		t.Error("esc did not close the picker")
+	}
+}
+
+func TestCutOffTimesStopAtRunEnd(t *testing.T) {
+	m := replayModel(t)
+	m.st.Run.End = 5000
+	m.now = time.UnixMilli(100_000_000)
+	if got := m.elapsed(1000, 0); got != dur(4000) {
+		t.Errorf("an unfinished step of an ended run: %s", got)
 	}
 }

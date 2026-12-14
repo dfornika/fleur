@@ -469,7 +469,11 @@ unbounded event queue), `internal/state` (a Go mirror of the parts of
 through the control socket; finished runs are replayed. `r`/`R` rerun a
 finished run (from the selected task's step): the TUI starts a detached
 `cwl-runner --rerun` in the run's `:cwd` (`run-start` carries `:cwd` and
-`:rerunnable`) and switches to the new run (`internal/fleur/rerun.go`). `cd tui && go test
+`:rerunnable`) and switches to the new run (`internal/fleur/rerun.go`).
+`o` is the run picker (`internal/ui/picker.go`: runs newest first, reruns
+indented under the run they resumed; status/counts from each run's last
+`run-summary`). The Steps pane lists steps not started yet, dimmed, from
+`workflow-start`'s `:steps`. `cd tui && go test
 ./... && go build -o fleur-tui .` (Go is installed in `~/.local/go`). See
 `tui/README.md`.
 
