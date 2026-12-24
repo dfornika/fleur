@@ -41,7 +41,8 @@ type Model struct {
 	scroll        int             // detail pane: lines scrolled (back from the end for logs)
 	back          []string        // selections before following links (detail pane), for back
 	width, height int
-	confirm       string // "cancel" or "rerun": waiting for y/n
+	confirm       string // "cancel" or "rerun": waiting for y/n; "leave": for c or q
+	started       string // the id of the run started for this view (`fleur run --watch`)
 	rerunFrom     string // the step glob to rerun from ("" = just resume)
 	rerunning     bool   // a rerun is starting
 	picking       bool   // the run picker is shown (o)
@@ -63,6 +64,28 @@ func New(run fleur.Run, client *fleur.Client, st *state.State) Model {
 	}
 	return Model{run: run, client: client, st: st, now: time.Now(), width: 100, height: 30,
 		open: map[string]bool{}, tab: -1}
+}
+
+// Started marks the run as started for this view (`fleur run --watch`): there
+// ctrl+c, which would stop it had it been started without, asks what to do.
+func (m Model) Started() Model {
+	m.started = m.run.ID
+	return m
+}
+
+// live: the run shown is running, and this view can cancel it.
+func (m Model) live() bool {
+	return m.client != nil && !m.disconnected && m.st.Run.Status == "running"
+}
+
+func (m Model) cancel() tea.Cmd {
+	c := m.client
+	return func() tea.Msg {
+		if err := c.Cancel(); err != nil {
+			return statusMsg("cancel failed: " + err.Error())
+		}
+		return statusMsg("cancelling…")
+	}
 }
 
 // filters narrow the task list by status.
@@ -312,13 +335,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.confirm = ""
 			switch {
 			case key == "y" && what == "cancel" && m.client != nil:
-				c := m.client
-				return m, func() tea.Msg {
-					if err := c.Cancel(); err != nil {
-						return statusMsg("cancel failed: " + err.Error())
-					}
-					return statusMsg("cancelling…")
-				}
+				return m, m.cancel()
+			case what == "leave" && key == "c" && m.live():
+				return m, m.cancel()
+			case what == "leave" && (key == "q" || key == "ctrl+c"):
+				return m, tea.Quit
 			case key == "y" && what == "rerun" && m.canRerun():
 				m.rerunning = true
 				m.status = "starting the rerun…"
@@ -326,6 +347,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.status = ""
 			return m, nil
+		}
+		if key == "ctrl+c" {
+			if m.live() && m.run.ID == m.started {
+				m.confirm = "leave"
+				m.status = "still running: c cancel it · q leave it running · any other key: stay"
+				return m, nil
+			}
+			return m, tea.Quit
 		}
 		if m.picking {
 			return m.pickerKey(key)
@@ -356,7 +385,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cur = rows[i]
 		}
 		switch key {
-		case "q", "ctrl+c":
+		case "q":
 			return m, tea.Quit
 		case "down", "j":
 			m.selectRow(rows, i+1)
@@ -405,7 +434,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.query = ""
 		case "c":
-			if m.client != nil && !m.disconnected && m.st.Run.Status == "running" {
+			if m.live() {
 				m.confirm = "cancel"
 				m.status = "cancel this run? (y/n)"
 			}
@@ -464,7 +493,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		nm := New(msg.run, msg.client, msg.st)
 		nm.width, nm.height, nm.now = m.width, m.height, m.now
 		nm.filter, nm.bySample = m.filter, m.bySample
-		nm.status = msg.note
+		nm.status, nm.started = msg.note, m.started
 		if msg.client != nil {
 			return nm, tea.Batch(waitEvent(msg.client), nm.loadDetail())
 		}

@@ -77,8 +77,8 @@ way to see a run:
 fleur run ~/.local/share/fleur/workflows/demo/demo.cwl --n 8 --min-secs 1 --max-secs 5
 ```
 
-While it runs, open the terminal view from the same directory in a second
-terminal:
+Add `--watch` after `run` to see it in the [terminal view](tui.md) instead, or
+open that afterwards, from the same directory:
 
 ```bash
 fleur watch

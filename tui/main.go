@@ -4,17 +4,24 @@
 //
 //	fleur-tui [-w WORKDIR] [RUN]     (or: fleur watch)
 //	fleur-tui [-w WORKDIR] -l        (or: fleur runs)
+//	fleur-tui -start run|rerun ARGS  (fleur run|rerun --watch ARGS)
 //
 // RUN is a run name, id or unique id prefix (default: the most recent run).
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/term"
 
 	"github.com/dfornika/fleur/tui/internal/fleur"
 	"github.com/dfornika/fleur/tui/internal/state"
@@ -25,6 +32,9 @@ import (
 var version = "dev"
 
 func main() {
+	if len(os.Args) > 2 && os.Args[1] == "-start" {
+		os.Exit(start(os.Args[2], os.Args[3:]))
+	}
 	workdir := defaultWorkdir()
 	flag.StringVar(&workdir, "w", workdir, "work directory (default $FLEUR_WORKDIR, else ./work)")
 	flag.StringVar(&workdir, "workdir", workdir, "the same as -w")
@@ -64,6 +74,14 @@ func main() {
 		fail(err)
 	}
 
+	if err := show(run, false); err != nil {
+		fail(err)
+	}
+}
+
+// show is the terminal view of run, until the user leaves it. started: the
+// run was started for this view.
+func show(run fleur.Run, started bool) error {
 	var model ui.Model
 	if c, err := fleur.Connect(run, "fleur-tui"); err == nil {
 		defer c.Close()
@@ -72,13 +90,62 @@ func main() {
 		// not running (or the socket is stale): replay what was recorded
 		evs, err := fleur.ReadEvents(run.EventsFile())
 		if err != nil {
-			fail(fmt.Errorf("cannot read the events of run %s: %w", run.ID, err))
+			return fmt.Errorf("cannot read the events of run %s: %w", run.ID, err)
 		}
 		model = ui.New(run, nil, state.Fold(evs))
 	}
-	if _, err := tea.NewProgram(model, programOptions(os.Environ())...).Run(); err != nil {
+	if started {
+		model = model.Started()
+	}
+	_, err := tea.NewProgram(model, programOptions(os.Environ())...).Run()
+	return err
+}
+
+// start is `fleur run --watch`: start the run in the background, show it,
+// and say how it ended or how to get back to it. Returns the exit status.
+func start(cmd string, args []string) int {
+	if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) {
+		fmt.Fprintln(os.Stderr, "fleur: --watch needs a terminal; leave it out when redirecting the output")
+		return 2
+	}
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	fmt.Fprint(os.Stderr, "starting…")
+	s, err := fleur.Start(cmd, args, stop)
+	signal.Stop(stop)
+	fmt.Fprint(os.Stderr, "\r         \r")
+	var early *fleur.ExitError
+	switch {
+	case errors.As(err, &early):
+		fmt.Fprint(os.Stderr, early.Output)
+		return early.Code
+	case errors.Is(err, fleur.ErrInterrupted):
+		return 130
+	case err != nil:
 		fail(err)
 	}
+	if err := show(s.Run, true); err != nil {
+		fmt.Fprintln(os.Stderr, "fleur:", err)
+	}
+	code, finished := s.Finished()
+	if !finished {
+		fmt.Printf("%s is still running. To come back to it: %s\n", s.Run.Name, watchCommand(s))
+		return 0
+	}
+	fmt.Fprint(os.Stderr, s.Output())
+	if code == 0 {
+		fmt.Printf("%s succeeded\n", s.Run.Name)
+	}
+	return code
+}
+
+// watchCommand is the command that shows s's run again, from here.
+func watchCommand(s *fleur.Started) string {
+	cmd := "fleur watch "
+	if w, err := filepath.Abs(defaultWorkdir()); err != nil || w != s.Workdir {
+		cmd += "-w '" + strings.ReplaceAll(s.Workdir, "'", `'\''`) + "' "
+	}
+	return cmd + s.Run.Name
 }
 
 // parseArgs parses flags before and after the other arguments (package flag

@@ -14,7 +14,9 @@
 
    `bin/fleur` runs its subcommands here too, naming them in a first argument
    `--fleur-command=CMD` (see `subcommand!`); `fleur run` is `cwl-runner`
-   with messages that say `fleur`."
+   with messages that say `fleur`. `fleur run --watch` is started in the
+   background by the terminal view (tui/internal/fleur/start.go), with
+   `--fleur-detached=FILE` next (see `*detached*`)."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.walk :as walk]
@@ -39,6 +41,19 @@
 (def ^:dynamic *command*
   "What the user typed, for messages: `cwl-runner`, or `fleur run` etc."
   "cwl-runner")
+
+(def ^:private ^:dynamic *detached*
+  "The file to name the run in once it has started, for `fleur run --watch`.
+   Such a run logs only what matters once it is over: warnings and failures."
+  nil)
+
+(defn- announce!
+  "Write the id and work dir of the started `run` to `file`, as JSON."
+  [file run]
+  (let [tmp (io/file (str file ".tmp"))]
+    (spit tmp (json/write-str {:id (:session-id run)
+                               :workdir (.getCanonicalPath (io/file (:workdir run)))}))
+    (.renameTo tmp (io/file file))))
 
 (defn- fleur? [] (str/starts-with? *command* "fleur"))
 
@@ -184,7 +199,8 @@
     ""
     "Options:"
     (if (fleur?)
-      (:summary (cli/parse-opts [] (remove #(subcommand-options (first (str/split (second %) #" "))) cli-options)))
+      (str "      --watch                  Watch the run in the terminal view; it runs in the background\n"
+           (:summary (cli/parse-opts [] (remove #(subcommand-options (first (str/split (second %) #" "))) cli-options))))
       summary)
     ""
     "The process is run and its output object is printed to stdout as JSON."
@@ -440,7 +456,8 @@
                               (exit-error! 2 (str (ex-message e) "\n(see: " (help-command cwl-file) ")"))))
             [options late-errors] (with-late-options options (:fleur-args first-pass))
             _ (when (seq late-errors) (exit-error! 2 (str/join "\n" late-errors)))
-            options (cond-> options *rerun-report* (assoc :report *rerun-report*))
+            options (cond-> options *rerun-report* (assoc :report *rerun-report*)
+                            *detached* (assoc :quiet true :no-progress true))
             _ (cond
                 (:help? first-pass)
                 (do (println (inputs/help-text doc cwl-file (if (fleur?) "fleur run" *command*))) (System/exit 0))
@@ -468,7 +485,9 @@
                        (exit-error! 2 (ex-message e))))
             started (promise)               ; the run context, for its id
             opts (cond-> {:workdir (cli-workdir options cfg)
-                          :fleur.engine/on-start #(deliver started %)
+                          :fleur.engine/on-start (fn [run]
+                                                   (deliver started run)
+                                                   (when *detached* (announce! *detached* run)))
                           :fleur.engine/control-socket? (not (:no-control-socket options))
                           :config cfg
                           :document (.getPath (.getAbsoluteFile (io/file cwl-file)))
@@ -574,5 +593,7 @@
 
 (defn -main [& args]
   (if-let [[_ cmd] (some->> (first args) (re-matches #"--fleur-command=(.*)"))]
-    (subcommand! cmd (rest args))
+    (let [[_ file] (some->> (second args) (re-matches #"--fleur-detached=(.*)"))]
+      (binding [*detached* file]
+        (subcommand! cmd (drop (if file 2 1) args))))
     (run-cli args)))
