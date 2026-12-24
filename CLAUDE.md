@@ -492,6 +492,18 @@ pages with the behaviour they describe: a new CLI option goes in
 `docs/cli.md`. The screenshots `docs/assets/tui-{dark,light}.png` come from
 `tui/cmd/snapshot`. Links to files outside `docs/` must be full GitHub URLs.
 
+### Releases
+The version lives in `resources/fleur/version.txt` (read by `fleur.main`,
+`build.clj` and the scripts). `scripts/package.sh` builds
+`dist/fleur-linux-{amd64,arm64}.tar.gz` (runner, jar, static `fleur-tui`, the
+demo, licences) and `SHA256SUMS`; `scripts/smoke-release.sh ARCHIVE` installs
+one read-only in a temp dir and runs the demo. `.github/workflows/release.yml`
+does both, plus the tests, when a `v<version>` tag is pushed, and publishes a
+GitHub release; on PRs touching the packaging it only builds and smoke-tests.
+To release: set the version, merge, then `git tag v0.2.0 && git push origin
+v0.2.0`. Archive names carry no version: `docs/install.md` links to
+`releases/latest/download/`.
+
 ### CWL conformance suite
 `scripts/conformance.sh` runs the official CWL v1.2 conformance tests (via
 `cwltest`, `pip install cwltest`) against the uberjar and prints a per-tag pass

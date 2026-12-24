@@ -9,8 +9,8 @@ cancel and rerun. It works on finished runs too.
 
 ## Open it
 
-[Build it first](install.md#build-the-terminal-view). Then start a run in one
-terminal, and in another, from the same directory:
+It comes with [Fleur](install.md). Start a run in one terminal, and in another,
+from the same directory:
 
 ```bash
 fleur-tui                        # the most recent run in ./work

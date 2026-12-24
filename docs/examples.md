@@ -2,8 +2,14 @@
 
 The repository's
 [`workflows/`](https://github.com/dfornika/fleur/tree/main/workflows)
-directory has complete pipelines with small test data. Run these commands from
-the top of the repository.
+directory has complete pipelines with small test data. A release includes only
+the demo, so get the rest from the repository, and run these commands from its
+top directory:
+
+```bash
+git clone https://github.com/dfornika/fleur.git
+cd fleur
+```
 
 | pipeline | what it shows | needs |
 |---|---|---|

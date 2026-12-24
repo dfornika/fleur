@@ -25,3 +25,4 @@ pom.xml.asc
 /.conformance/
 /outputs.json
 /site/
+/dist/

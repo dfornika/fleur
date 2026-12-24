@@ -18,15 +18,18 @@ pipelines on your laptop or a SLURM cluster.
 
 ## Try it
 
-You need Java 21 or newer, the [Clojure
-CLI](https://clojure.org/guides/install_clojure) and `python3`:
+On Linux with Java 21 or newer (on ARM, use `arm64` in place of `amd64`):
 
 ```bash
-git clone https://github.com/dfornika/fleur.git
-cd fleur
-clojure -T:build uber
-bin/cwl-runner workflows/demo/demo.cwl --n 8 --min-secs 1 --max-secs 5
+mkdir -p ~/.local/share/fleur ~/.local/bin
+curl -fL https://github.com/dfornika/fleur/releases/latest/download/fleur-linux-amd64.tar.gz |
+  tar -xz -C ~/.local/share/fleur --strip-components=1
+ln -sf ~/.local/share/fleur/bin/* ~/.local/bin/
+cwl-runner ~/.local/share/fleur/workflows/demo/demo.cwl --n 8 --min-secs 1 --max-secs 5
 ```
+
+[Install](https://dfornika.github.io/fleur/install/) has more, including
+building from source.
 
 ## Documentation
 

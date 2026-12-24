@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 #
-# cwl-runner - wrapper that runs the Fleur CWL runner uberjar.
+# cwl-runner - wrapper that runs the Fleur CWL runner's jar.
 #
-# Build the jar first with:  clojure -T:build uber
-# Then put this script on your PATH (symlink or copy), e.g.:
+# In a release this is bin/cwl-runner beside lib/cwl-runner.jar. In a source
+# checkout, build the jar first with:  clojure -T:build uber
+# Either way, link to this script from a directory on your PATH, e.g.:
 #   ln -s "$(pwd)/bin/cwl-runner" ~/.local/bin/cwl-runner
 #
 # The jar is located, in order, from:
 #   1. $FLEUR_JAR, if set
-#   2. the newest target/cwl-runner-*-standalone.jar next to this script's repo
+#   2. ../lib/cwl-runner.jar (a release)
+#   3. the newest ../target/cwl-runner-*-standalone.jar (a checkout)
+# Java is `java` on the PATH, else $JAVA_HOME/bin/java.
 set -euo pipefail
 
 # follow symlinks, so that a link on the PATH still finds the repo's jar
@@ -22,6 +25,8 @@ here="$(cd "$(dirname "$self")" && pwd)"
 
 if [[ -n "${FLEUR_JAR:-}" ]]; then
   jar="$FLEUR_JAR"
+elif [[ -f "$here/../lib/cwl-runner.jar" ]]; then
+  jar="$(cd "$here/../lib" && pwd)/cwl-runner.jar"
 else
   jar="$(ls -t "$here/../target/"cwl-runner-*-standalone.jar 2>/dev/null | head -1 || true)"
 fi
@@ -47,10 +52,42 @@ if [[ -t 2 ]]; then
   fi
 fi
 
-# Startup: an application class-data-sharing (AppCDS) archive next to the jar
-# cuts JVM + Clojure startup by ~40%. JDK 19+ creates it on the first run and
-# regenerates it when the jar changes; older JDKs ignore the options.
+if java="$(command -v java)"; then :
+elif [[ -x "${JAVA_HOME:-/nonexistent}/bin/java" ]]; then java="$JAVA_HOME/bin/java"
+else
+  echo "cwl-runner: Java not found. Install Java 21 or newer, or put it on your PATH." >&2
+  echo "  On a cluster, try: module avail java" >&2
+  exit 1
+fi
+
+# Java's version, from the `release` file in its home (starting a JVM to ask
+# would take a while); unknown if there is none.
+release="$(dirname "$(dirname "$(readlink -f "$java" 2>/dev/null || echo "$java")")")/release"
+if [[ -r "$release" ]]; then
+  jversion="$(sed -n 's/^JAVA_VERSION="\(.*\)"/\1/p' "$release")"
+  major="${jversion%%[!0-9]*}"
+  if [[ -n "$major" && "$major" -lt 21 ]]; then
+    echo "cwl-runner: Java 21 or newer is needed; $java is version $jversion." >&2
+    echo "  Put a newer one first on your PATH. On a cluster, try: module avail java" >&2
+    exit 1
+  fi
+fi
+
+# Startup: an application class-data-sharing (AppCDS) archive cuts JVM +
+# Clojure startup by ~40%. JDK 19+ creates it on the first run and regenerates
+# it when the jar changes; older JDKs ignore the options. It goes next to the
+# jar, or in the user's cache when the jar is in a shared, read-only install
+# (the JVM exits with an error if it cannot write the archive).
 # Extra JVM options can be passed in $FLEUR_JAVA_OPTS.
-exec java -XX:+IgnoreUnrecognizedVMOptions \
-     -XX:SharedArchiveFile="$jar.jsa" -XX:+AutoCreateSharedArchive -Xlog:cds=off -Xlog:cds+dynamic=off \
+archive="$jar.jsa"
+if [[ ! -w "$(dirname "$jar")" ]]; then
+  cache="${XDG_CACHE_HOME:-${HOME:-/nonexistent}/.cache}/fleur"
+  archive="$cache/$(printf '%s' "$jar" | cksum | cut -d' ' -f1).jsa"
+  { mkdir -p "$cache" && [[ -w "$cache" ]]; } 2>/dev/null || archive=
+fi
+cds=()
+if [[ -n "$archive" ]]; then
+  cds=(-XX:SharedArchiveFile="$archive" -XX:+AutoCreateSharedArchive -Xlog:cds=off -Xlog:cds+dynamic=off)
+fi
+exec "$java" -XX:+IgnoreUnrecognizedVMOptions ${cds[@]+"${cds[@]}"} \
      ${FLEUR_JAVA_OPTS:-} -jar "$jar" "$@"
