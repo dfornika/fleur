@@ -155,7 +155,7 @@ The codebase is organized into these namespaces:
   are clamped with a warning; enforces ToolTimeLimit; cancel kills the process
   tree.
 - `fleur.executor.slurm`: the SLURM executor. Inserts an `#SBATCH` header
-  (`fleur.workdir/render-sbatch-header`: job name `fleur-<run>-<step>`,
+  (`fleur.workdir/render-sbatch-header`: job name `<step>-<tag>`, e.g. `align-sampleC`,
   `--chdir`, output into `.command.log`, `--cpus-per-task`, `--mem`, `--time`,
   `--gres=gpu:N`, partition/account/qos/clusterOptions with per-step
   `:executor-opts`) into `.command.run` and submits it with
@@ -493,7 +493,9 @@ indented under the run they resumed; status/counts from each run's last
 `workflow-start`'s `:steps`. Colours live in `internal/ui/theme.go` (dark and
 light palettes, picked from the terminal's background; reverse-video
 selection below 256 colours), as do the panes' titled borders (`pane`) and
-progress bars (`bar`). Estimates are `internal/state/eta.go`, the same
+progress bars (`bar`). `rowPadding` varies the blank next to the borders by
+row so Bubble Tea never uses scroll regions, which Windows Terminal botches.
+Estimates are `internal/state/eta.go`, the same
 calculation as `fleur.log/step-etas`: change both together. `cd tui && go test
 ./... && go build -o fleur-tui .` (Go is installed in `~/.local/go`). See
 `tui/README.md`.

@@ -227,11 +227,19 @@
       (format "%02d:%02d:00" h m))))
 
 (defn slurm-job-name
-  "A job name: `parts` joined with `-`, characters other than letters, digits,
-   `_`, `.` and `-` replaced by `_`, at most 128 characters."
-  [& parts]
-  (let [s (str/replace (str/join "-" (remove str/blank? (map str parts))) #"[^A-Za-z0-9_.-]" "_")]
-    (subs s 0 (min 128 (count s)))))
+  "A short job name, the most telling part first as `squeue` cuts names:
+   the innermost step of the task's `label`, then its `tag`
+   (`per_sample/2/align`, `sampleC` -> `align-sampleC`), or without a tag its
+   scatter indices (`align-2`). `prefix` (may be blank) goes in front.
+   Characters other than letters, digits, `_`, `.` and `-` become `_`; at most
+   128 characters."
+  [prefix label tag]
+  (let [segs (remove str/blank? (str/split (str label) #"/"))
+        index? #(re-matches #"\d+" %)
+        step (last (remove index? segs))
+        parts (concat [prefix step] (if (str/blank? tag) (filter index? segs) [tag]))
+        s (str/replace (str/join "-" (remove str/blank? parts)) #"[^A-Za-z0-9_.-]" "_")]
+    (not-empty (subs s 0 (min 128 (count s))))))
 
 (defn render-sbatch-header
   "The `#SBATCH` directives for `task` (see `fleur.task`): job name, work dir
