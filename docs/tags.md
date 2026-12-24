@@ -66,7 +66,7 @@ A config `tag` wins over the step's tag, which wins over the tool's.
   `task-state` and
   `tool-failed` events, and `:tag` on the task in the run's state.
 - **TUI:** the task table and the stderr pane title.
-- **SLURM:** the job name (`fleur-<run>-<label>-<tag>`), so `squeue` shows the
+- **SLURM:** the job name (`<step>-<tag>`, e.g. `align-sampleC`), so `squeue` shows the
   tag.
 - **Lookups:** `api/tasks`/`api/task`, `rerun!`'s `:from`, and config `steps`
   globs match the tag itself (`sampleC`, `sample*`) and `step:tag`

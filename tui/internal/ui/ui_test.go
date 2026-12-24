@@ -554,3 +554,18 @@ func TestThemeFollowsTheTerminal(t *testing.T) {
 		t.Error("with few colours the selection is in reverse video")
 	}
 }
+
+// Lines that move must not look the same to the renderer in their new row,
+// or it scrolls part of the screen (see rowPadding).
+func TestRowsDifferByPosition(t *testing.T) {
+	seen := map[string]bool{}
+	for i, l := range strings.Split(pane("t"+strings.Repeat("\nsame", 16), 40, 16), "\n")[1:17] {
+		if lipgloss.Width(l) != 40 {
+			t.Errorf("row %d is %d cells wide, want 40", i, lipgloss.Width(l))
+		}
+		if seen[l] {
+			t.Errorf("row %d looks like an earlier row", i)
+		}
+		seen[l] = true
+	}
+}

@@ -79,6 +79,21 @@ func richProfile(p colorprofile.Profile) bool { return p >= colorprofile.ANSI256
 
 func colored(status, s string) string { return statusSty[status].Render(s) }
 
+// blanks look alike and are one cell wide each: space, no-break space, en
+// space, figure space.
+var blanks = [4]string{" ", "\u00a0", "\u2002", "\u2007"}
+
+// rowPadding is the blank cell inside each border of a pane's row i, a
+// different pair for each of 16 rows. When lines move up or down (folding,
+// scrolling), Bubble Tea recognises them by their text and has the terminal
+// scroll part of the screen, which leaves blank or misplaced rows in some
+// terminals (Windows Terminal: github.com/microsoft/terminal/issues/19016).
+// It cannot be told not to for a program running on another system, as over
+// SSH; but lines that differ by row are not recognised, so it redraws them.
+func rowPadding(i int) (left, right string) {
+	return blanks[i%4], blanks[i/4%4]
+}
+
 // pane draws a rounded box `w` cells wide around n lines, with the first
 // line of `content` set into the top border as its title.
 func pane(content string, w, n int) string {
@@ -89,8 +104,9 @@ func pane(content string, w, n int) string {
 	var out strings.Builder
 	out.WriteString(b("╭─") + " " + ttl + " " +
 		b(strings.Repeat("─", max(0, w-5-lipgloss.Width(ttl)))+"╮") + "\n")
-	for _, l := range strings.Split(fit(body, n, inner), "\n") {
-		out.WriteString(b("│") + " " + padR(l, inner) + " " + b("│") + "\n")
+	for i, l := range strings.Split(fit(body, n, inner), "\n") {
+		left, right := rowPadding(i)
+		out.WriteString(b("│") + left + padR(l, inner) + right + b("│") + "\n")
 	}
 	out.WriteString(b("╰" + strings.Repeat("─", w-2) + "╯"))
 	return out.String()

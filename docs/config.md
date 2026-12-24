@@ -63,7 +63,7 @@ slurm:
   pollInterval: 10s        # how often squeue is polled (default 10s)
   exitcodeReadTimeout: 270s  # how long to wait for a finished job's .exitcode
                              # to appear on the shared filesystem (default 270s)
-  jobNamePrefix: fleur     # job names are <prefix>-<run-name>-<step>
+  jobNamePrefix: fleur     # put before job names, which are <step>-<tag> (default: none)
   user: me                 # squeue -u (default: $USER)
   commands:                # override the SLURM commands (e.g. site wrappers)
     sbatch: sbatch

@@ -4,7 +4,7 @@
 
    Submission. Before submitting, the task's `.command.run` gets an `#SBATCH`
    header (`fleur.workdir/render-sbatch-header`): job name
-   `<jobNamePrefix>-<run-name>-<step>`, `--chdir` = the task dir, the
+   `<step>-<tag>` (`fleur.workdir/slurm-job-name`), `--chdir` = the task dir, the
    wrapper's output into `.command.log`, `--cpus-per-task`, `--mem` (MiB),
    `--time` (from ToolTimeLimit or the config's step `time`), `--gres=gpu:N`,
    and partition/account/qos/clusterOptions (the config's `slurm` section,
@@ -174,7 +174,7 @@
   {:queueSize 100
    :pollInterval 10.0
    :exitcodeReadTimeout 270.0
-   :jobNamePrefix "fleur"
+   :jobNamePrefix nil
    :command-timeout 60
    :submit-retries 5
    :retry-backoff-ms 2000
@@ -231,7 +231,7 @@
    `:executor-opts` (step settings) on top (clusterOptions are appended)."
   [cfg task]
   (let [o (:executor-opts task)]
-    {:job-name (wd/slurm-job-name (:jobNamePrefix cfg) (:run-name cfg) (:label task) (:tag task))
+    {:job-name (wd/slurm-job-name (:jobNamePrefix cfg) (:label task) (:tag task))
      :partition (or (:partition o) (:partition cfg))
      :account (or (:account o) (:account cfg))
      :qos (or (:qos o) (:qos cfg))

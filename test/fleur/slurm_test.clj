@@ -5,7 +5,7 @@
    kills without .exitcode (OOM, TIMEOUT, NODE_FAIL), accounting fallbacks,
    cancellation, queue-size throttling, flaky squeue/sbatch and exit-code lag.
    Plus an end-to-end workflow with retries through the engine."
-  (:require [clojure.test :refer [deftest testing is]]
+  (:require [clojure.test :refer [are deftest testing is]]
             [fleur.events :as events]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -54,6 +54,15 @@
 
 (defn- lines [f] (if (.exists (io/file f)) (str/split-lines (slurp f)) []))
 
+(deftest job-name-test
+  (are [prefix label tag expected] (= expected (wd/slurm-job-name prefix label tag))
+    nil     "per_sample/2/align"  "sampleC"        "align-sampleC"
+    nil     "per_sample/2/call/1" "sampleC chr2"   "call-sampleC_chr2"
+    nil     "per_sample/2/call/1" nil              "call-2-1"
+    nil     "multiqc"             nil              "multiqc"
+    "fleur" "per_sample/2/align"  "sampleC"        "fleur-align-sampleC"
+    nil     ""                    nil              nil))
+
 (deftest submit-complete-test
   (let [[exr d] (make-exr {:partition "short" :account "lab" :clusterOptions ["-C" "avx2"]})]
     (try
@@ -68,7 +77,7 @@
           (is (false? (:timed-out? r)))
           (is (= "hello" (str/trim (slurp (wd/path (:dir task) :stdout)))))
           (testing "the #SBATCH header"
-            (is (str/starts-with? script "#!/bin/bash\n#SBATCH --job-name=fleur-test_run-step_"))
+            (is (str/starts-with? script "#!/bin/bash\n#SBATCH --job-name=step_"))
             (is (str/includes? script (str "#SBATCH --chdir=" (:dir task) "\n")))
             (is (str/includes? script "#SBATCH --cpus-per-task=2\n"))
             (is (str/includes? script "#SBATCH --mem=1000M\n"))
