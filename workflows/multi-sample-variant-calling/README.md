@@ -38,7 +38,7 @@ Containers come from StaPH-B (`staphb/bwa`, `staphb/samtools`,
 `staphb/bcftools`), so you need Docker or Apptainer:
 
 ```bash
-cwl-runner --container-engine apptainer --outdir out \
+fleur run --container-engine apptainer --outdir out \
   workflows/multi-sample-variant-calling/multi-sample-variant-calling.cwl \
   workflows/multi-sample-variant-calling/multi-sample-variant-calling-job.yml
 ```
@@ -58,6 +58,6 @@ Without a job file:
 
 ```bash
 cd workflows/test-data/short-reads
-cwl-runner --container-engine apptainer ../../multi-sample-variant-calling/multi-sample-variant-calling.cwl \
+fleur run --container-engine apptainer ../../multi-sample-variant-calling/multi-sample-variant-calling.cwl \
   --reference reference.fasta --truth truth.tsv --samples samplesheet.csv
 ```

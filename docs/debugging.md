@@ -3,7 +3,7 @@
 Fleur stops the run at the first task that fails and tells you where to look:
 
 ```text
-cwl-runner error: python3 failed (exit 1)
+fleur error: python3 failed (exit 1)
   work dir: /home/ada/project/work/ab/dfe34863408185d8c9b4781b085482
   stderr (last lines):
     no reads in input
@@ -39,7 +39,7 @@ bash .command.run; cat .exitcode
 Correct the tool, the input or the configuration, then:
 
 ```bash
-cwl-runner --rerun last
+fleur rerun
 ```
 
 Only the failed task and what comes after it need to run, along with anything
@@ -65,13 +65,13 @@ Fleur checks a run before starting it, and reports every problem it finds at
 once:
 
 ```console
-$ cwl-runner words.cwl --textz x
-cwl-runner: unknown input --textz (did you mean --texts?)
-(see: cwl-runner words.cwl --help)
+$ fleur run words.cwl --textz x
+fleur run: unknown input --textz (did you mean --texts?)
+(see: fleur inputs words.cwl)
 ```
 
-- `cwl-runner workflow.cwl --help` lists the inputs and their types.
-- `cwl-runner --show-config` prints the configuration in effect.
+- `fleur inputs workflow.cwl` lists the inputs and their types.
+- `fleur run --show-config` prints the configuration in effect.
 
 ## More detail
 

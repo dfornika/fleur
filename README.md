@@ -27,7 +27,7 @@ mkdir -p ~/.local/share/fleur ~/.local/bin
 curl -fL https://github.com/dfornika/fleur/releases/latest/download/fleur-linux-amd64.tar.gz |
   tar -xz -C ~/.local/share/fleur --strip-components=1
 ln -sf ~/.local/share/fleur/bin/* ~/.local/bin/
-cwl-runner ~/.local/share/fleur/workflows/demo/demo.cwl --n 8 --min-secs 1 --max-secs 5
+fleur run ~/.local/share/fleur/workflows/demo/demo.cwl --n 8 --min-secs 1 --max-secs 5
 ```
 
 [Install](https://dfornika.github.io/fleur/install/) has more, including

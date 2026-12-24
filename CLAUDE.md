@@ -387,6 +387,20 @@ source at runtime), and `bin/cwl-runner` uses an auto-created AppCDS archive
 concurrency starts (`fleur.engine/with-run` does this) — concurrent
 `requiring-resolve` can return an unbound var.
 
+### The `fleur` command (`bin/fleur`)
+The command the docs use: `fleur run|watch|runs|rerun|report|inputs|version`.
+A bash dispatcher with no logic beyond finding programs and printing help.
+`watch`/`runs` exec `fleur-tui` (`-l` for `runs`; found beside the script, in
+`target/`, or on the PATH), which starts at once; the others exec
+`bin/cwl-runner --fleur-command=CMD args...`. `fleur.main/subcommand!` turns
+those into `cwl-runner` command lines (`rerun-command`, `inputs-command`) or,
+for `report`, does them. The subcommand is an argument, not an environment
+variable, so that a `cwl-runner` started inside a task does not inherit it; it
+is not part of the recorded `:command-line`. `*command*` is the name used in
+messages. `cwl-runner` keeps its own behaviour for other CWL tools and
+cwltest. Still to do: `fleur run --watch` (a detached run with the TUI in
+front) and `fleur clean`.
+
 ### Run feedback / logging (`fleur.log`, Telemere)
 Runs emit structured feedback through `fleur.log` (built on Telemere). Two
 sinks:
@@ -504,7 +518,7 @@ pages with the behaviour they describe: a new CLI option goes in
 ### Releases
 The version lives in `resources/fleur/version.txt` (read by `fleur.main`,
 `build.clj` and the scripts). `scripts/package.sh` builds
-`dist/fleur-linux-{amd64,arm64}.tar.gz` (runner, jar, static `fleur-tui`, the
+`dist/fleur-linux-{amd64,arm64}.tar.gz` (`fleur`, runner, jar, static `fleur-tui`, the
 demo, licences) and `SHA256SUMS`; `scripts/smoke-release.sh ARCHIVE` installs
 one read-only in a temp dir and runs the demo. `.github/workflows/release.yml`
 does both, plus the tests, when a `v<version>` tag is pushed, and publishes a

@@ -242,3 +242,41 @@ func (m Model) pickerClick(y int) (Model, tea.Cmd) {
 	}
 	return m, nil
 }
+
+// RunList is the runs as a plain table, in the order given (`fleur runs`).
+func RunList(runs []fleur.Run, now time.Time) string {
+	rows := [][]string{{"NAME", "STATUS", "STARTED", "TOOK", "TASKS", "ID"}}
+	for _, r := range runs {
+		started, took, tasks := "", "", ""
+		if r.Start > 0 {
+			started = time.UnixMilli(r.Start).Format("2006-01-02 15:04")
+			end := r.End
+			if end == 0 && r.Live() {
+				end = now.UnixMilli()
+			}
+			took = dur(end - r.Start)
+		}
+		if r.Status != "" {
+			tasks = fmt.Sprintf("%d ran", r.Executed)
+			if r.Cached > 0 {
+				tasks += fmt.Sprintf(", %d reused", r.Cached)
+			}
+		}
+		rows = append(rows, []string{r.Name, runStatus(r), started, took, tasks, r.ID[:min(8, len(r.ID))]})
+	}
+	widths := make([]int, len(rows[0]))
+	for _, row := range rows {
+		for i, c := range row {
+			widths[i] = max(widths[i], len(c))
+		}
+	}
+	var b strings.Builder
+	for _, row := range rows {
+		line := ""
+		for i, c := range row {
+			line += padR(c, widths[i]) + "  "
+		}
+		b.WriteString(strings.TrimRight(line, " ") + "\n")
+	}
+	return b.String()
+}

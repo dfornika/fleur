@@ -11,6 +11,7 @@ on:
       - scripts/package.sh
       - scripts/smoke-release.sh
       - bin/cwl-runner
+      - bin/fleur
       - build.clj
       - deps.edn
       - resources/fleur/version.txt

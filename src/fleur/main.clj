@@ -10,7 +10,11 @@
    (JSON or YAML) and/or flags named after the document's inputs, which can
    also take samplesheets and file patterns (see `fleur.inputs`); declared
    defaults fill the rest. Fleur's own options go before the document (they
-   are also accepted after it unless an input has the same name)."
+   are also accepted after it unless an input has the same name).
+
+   `bin/fleur` runs its subcommands here too, naming them in a first argument
+   `--fleur-command=CMD` (see `subcommand!`); `fleur run` is `cwl-runner`
+   with messages that say `fleur`."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.walk :as walk]
@@ -31,6 +35,12 @@
   "From `resources/fleur/version.txt`, which `build.clj` and
    `scripts/package.sh` read too."
   (str/trim (slurp (io/resource "fleur/version.txt"))))
+
+(def ^:dynamic *command*
+  "What the user typed, for messages: `cwl-runner`, or `fleur run` etc."
+  "cwl-runner")
+
+(defn- fleur? [] (str/starts-with? *command* "fleur"))
 
 (def ^:private cli-options
   [["-o" "--outdir DIR" "Publish the final outputs into DIR (default: leave them in the work dir)"]
@@ -56,7 +66,7 @@
    [nil  "--max-retries N" "Retry failed tasks up to N times (see retry in docs/config.md)"
     :parse-fn #(Long/parseLong %) :validate [#(>= % 0) "must be >= 0"]]
    [nil  "--rerun RUN" "Run RUN (a run name or id in the work dir, or `last`) again with its own command line, resumed from it"]
-   [nil  "--from STEP" "Run STEP (a step glob, repeatable) again even if unchanged, with --resume/--rerun"
+   [nil  "--from STEP" "Run STEP (a step glob, repeatable) again even if unchanged, when resuming or rerunning"
     :multi true :update-fn (fnil conj [])]
    [nil  "--no-config" "Ignore ~/.fleur/config.yml and ./fleur.yml"]
    [nil  "--show-config" "Print the effective configuration (after files, profiles and flags) and exit"]
@@ -69,13 +79,13 @@
    [nil  "--make-template" "Print a job-file template (YAML) for the document and exit"]
    [nil  "--make-samplesheet INPUT" "Print a samplesheet header (CSV) for a record or record-array input and exit"]
    [nil  "--log-file PATH" "Write a detailed EDN run log to PATH"]
-   [nil  "--report FILE" "Write an HTML report of the run to FILE (.html). Without a document: of a past run, the last one or --run"
+   [nil  "--report FILE" "Write an HTML report of the run to FILE (.html)"
     :validate [#(re-find #"(?i)\.html?$" %) "must end in .html"]]
-   [nil  "--run RUN" "With --report and no document: the run to report on (a run name or id in the work dir)"]
+   [nil  "--run RUN" "With --report and no document: report on this past run (a name or id; default: the last)"]
    [nil  "--outputs FILE" "Write the output object (JSON) to FILE instead of stdout"]
    [nil  "--progress" "Live progress display on stderr even when not detected as a terminal"]
    [nil  "--no-progress" "Plain log lines on stderr instead of the live progress display"]
-   [nil  "--no-control-socket" "Do not open the run's control socket (for `fleur attach`/the TUI)"]
+   [nil  "--no-control-socket" "Do not open the run's control socket (`fleur watch` can then not follow or cancel it)"]
    ["-v" "--verbose" "Verbose run feedback on stderr (debug level)"]
    ["-q" "--quiet" "Quiet: only warnings and errors on stderr"]
    ["-h" "--help" "Show this help and exit"]
@@ -161,19 +171,26 @@
       (:workdir options)          (assoc :workdir (:workdir options))
       (:cache options)            (assoc :cache (:cache options)))))
 
+(def ^:private subcommand-options
+  "Options that `fleur` has subcommands for, left out of `fleur run --help`."
+  #{"--rerun" "--run" "--make-template" "--make-samplesheet"})
+
 (defn- usage [summary]
   (str/join
    \newline
    ["Fleur - a Common Workflow Language runner"
     ""
-    "Usage: cwl-runner [options] <document.cwl> [<job.json|job.yml>] [--<input> value ...]"
+    (str "Usage: " *command* " [options] <document.cwl> [<job.json|job.yml>] [--<input> value ...]")
     ""
     "Options:"
-    summary
+    (if (fleur?)
+      (:summary (cli/parse-opts [] (remove #(subcommand-options (first (str/split (second %) #" "))) cli-options)))
+      summary)
     ""
     "The process is run and its output object is printed to stdout as JSON."
     "Inputs come from the job file and/or flags named after the document's inputs;"
-    "`cwl-runner <document.cwl> --help` lists them. Record-array inputs take a"
+    (if (fleur?) "`fleur inputs <document.cwl>` lists them. Record-array inputs take a"
+        "`cwl-runner <document.cwl> --help` lists them. Record-array inputs take a")
     "samplesheet (--samples sheet.csv) or a file pattern (--samples 'fq/*_R{1,2}.fq.gz')."]))
 
 (defn load-job
@@ -238,8 +255,13 @@
 (defn- exit-error!
   "Print `msg` (prefixed) to stderr and exit with `code`."
   [code msg]
-  (binding [*out* *err*] (println (str "cwl-runner: " msg)))
+  (binding [*out* *err*] (println (str *command* ": " msg)))
   (System/exit code))
+
+(defn- help-command
+  "The command that lists the inputs of `cwl-file`."
+  [cwl-file]
+  (if (fleur?) (str "fleur inputs " cwl-file) (str *command* " " cwl-file " --help")))
 
 (defn- json-number
   "Big integral doubles (beyond the exact long range, e.g. a YAML integer
@@ -320,7 +342,7 @@
                  [(str "--resume=" (:run-id rec))]
                  (remove resume? (normalize-resume-args (:command-line rec)))))))
 
-(declare -main)
+(declare run-cli)
 
 (def ^:private ^:dynamic *rerun-report*
   "The `--report` given with `--rerun`: it wins over the one in the recorded
@@ -338,23 +360,26 @@
     (cond
       (nil? rec) (exit-error! 2 (str "no run " (pr-str ref) " in " workdir))
       (empty? (:command-line rec))
-      (exit-error! 2 (str "run " (:name rec) " has no recorded command line (not started by cwl-runner)"))
+      (exit-error! 2 (str "run " (:name rec) " has no recorded command line (it was not started from the command line)"))
       (and (:cwd rec) (not= (:cwd rec) here))
       (exit-error! 2 (str "run " (:name rec) " was started in " (:cwd rec)
                           "; rerun it from there (its paths may be relative to it)"))
       :else (binding [*rerun-report* (:report options)]
-              (apply -main (rerun-args args rec))))))
+              ;; its own command line is one of `fleur run`/`cwl-runner`
+              (binding [*command* (if (fleur?) "fleur run" *command*)]
+                (run-cli (rerun-args args rec)))))))
 
 (defn- write-report!
-  "`--report FILE`: the report of run `ref` (nil = the last) of `workdir`. The
-   path goes to stderr, as stdout is for the output object."
+  "The report of run `ref` (nil = the last) of `workdir`, to `file` (nil = the
+   run's name with `.html`). The path goes to stderr, as stdout is for the
+   output object."
   [workdir ref file]
   (let [rec (or (history/find-run workdir ref)
                 (throw (ex-info (if ref
                                   (str "no run " (pr-str ref) " in " workdir)
                                   (str "no runs in " workdir))
                                 {})))
-        path (report/write! workdir rec file)]
+        path (report/write! workdir rec (or file (str (:name rec) ".html")))]
     (binding [*out* *err*] (println (str "report of " (:name rec) ": " path)))))
 
 (defn- report-after-run!
@@ -365,9 +390,11 @@
     (try (write-report! (:workdir run) (:session-id run) (:report options))
          (catch Exception e
            (binding [*out* *err*]
-             (println (str "cwl-runner: warning: could not write the report: " (ex-message e))))))))
+             (println (str *command* ": warning: could not write the report: " (ex-message e))))))))
 
-(defn -main [& args]
+(defn- run-cli
+  "The `cwl-runner` command line. Exits the JVM."
+  [args]
   (let [{:keys [options errors summary cwl-file job-file input-args]} (split-args args)]
     (cond
       (and (:rerun options) (not errors) (not (:help options)))
@@ -376,7 +403,9 @@
         (rerun! args options))
 
       (:help options)    (do (println (usage summary)) (System/exit 0))
-      (:version options) (do (println "cwl-runner (Fleur)" version) (System/exit 0))
+      (:version options) (do (println (if (fleur?) "fleur" "cwl-runner (Fleur)") version) (System/exit 0))
+      (and errors (fleur?))
+      (exit-error! 2 (str (str/join "\n" errors) "\n(see: " *command* " --help)"))
       errors             (binding [*out* *err*]
                            (doseq [e errors] (println e))
                            (println "\n" (usage summary))
@@ -392,6 +421,8 @@
            (System/exit 0)
            (catch Exception e (exit-error! 2 (ex-message e))))
       (:run options)     (exit-error! 2 "--run goes with --report, without a document")
+      (and (nil? cwl-file) (fleur?))
+      (exit-error! 2 (str "which workflow?\n(see: " *command* " --help)"))
       (nil? cwl-file)    (binding [*out* *err*]
                            (println "error: no CWL document given\n")
                            (println (usage summary))
@@ -406,13 +437,13 @@
             ;; input flags first (they may carry Fleur options given after the document)
             first-pass (try (inputs/parse-args (inputs/declared-inputs doc) input-args option-arity)
                             (catch clojure.lang.ExceptionInfo e
-                              (exit-error! 2 (str (ex-message e) "\n(see: cwl-runner " cwl-file " --help)"))))
+                              (exit-error! 2 (str (ex-message e) "\n(see: " (help-command cwl-file) ")"))))
             [options late-errors] (with-late-options options (:fleur-args first-pass))
             _ (when (seq late-errors) (exit-error! 2 (str/join "\n" late-errors)))
             options (cond-> options *rerun-report* (assoc :report *rerun-report*))
             _ (cond
                 (:help? first-pass)
-                (do (println (inputs/help-text doc cwl-file)) (System/exit 0))
+                (do (println (inputs/help-text doc cwl-file (if (fleur?) "fleur run" *command*))) (System/exit 0))
                 (:make-template options)
                 (do (print (inputs/template-yaml doc cwl-file)) (flush) (System/exit 0))
                 (:make-samplesheet options)
@@ -427,11 +458,11 @@
                                             :fleur-arity option-arity})
                  (catch clojure.lang.ExceptionInfo e
                    (exit-error! 2 (ex-message e))))
-            _ (doseq [w warnings] (binding [*out* *err*] (println (str "cwl-runner: warning: " w))))
+            _ (doseq [w warnings] (binding [*out* *err*] (println (str *command* ": warning: " w))))
             _ (when-let [missing (seq (inputs/missing-required (inputs/declared-inputs doc) job))]
                 (exit-error! 2 (str "missing required input" (when (next missing) "s") ": "
                                     (str/join ", " (map #(str "--" (:id %)) missing))
-                                    " (see: cwl-runner " cwl-file " --help)")))
+                                    " (see: " (help-command cwl-file) ")")))
             cfg (try (effective-config options)
                      (catch clojure.lang.ExceptionInfo e
                        (exit-error! 2 (ex-message e))))
@@ -468,7 +499,80 @@
             (flush)
             (System/exit 0))
           (catch Throwable e
-            (binding [*out* *err*] (println "cwl-runner error:" (.getMessage e)))
+            (binding [*out* *err*] (println (if (fleur?) "fleur error:" "cwl-runner error:") (.getMessage e)))
             (log/shutdown!)
             (report-after-run! options (deref started 0 nil))
             (System/exit 1)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; The subcommands of `fleur` (bin/fleur)
+;;; ---------------------------------------------------------------------------
+
+(defn rerun-command
+  "`fleur rerun [RUN] [options]` as a `cwl-runner` command line. Options may
+   come before or after RUN."
+  [args]
+  (loop [[a & more :as args] args, run nil, opts []]
+    (cond
+      (empty? args) (into ["--rerun" (or run "last")] opts)
+      (str/starts-with? a "-")
+      (let [n (if (and (not (str/includes? a "=")) (= 1 (option-arity (str/replace a #"^--?" "")))) 1 0)]
+        (recur (drop n more) run (into (conj opts a) (take n more))))
+      run (throw (ex-info (str "one run at a time, please: got " run " and " a) {}))
+      :else (recur more a opts))))
+
+(def ^:private report-options
+  [["-o" "--output FILE" "" :validate [#(re-find #"(?i)\.html?$" %) "must end in .html"]]
+   ["-w" "--workdir DIR" ""]
+   ["-c" "--config FILE" "" :multi true :update-fn (fnil conj [])]
+   ["-p" "--profile NAMES" "" :multi true :update-fn (fnil conj [])]
+   [nil "--no-config" ""]])
+
+(def ^:private inputs-options
+  [[nil "--template" ""]
+   [nil "--samplesheet INPUT" ""]
+   [nil "--backend NAME" ""]])
+
+(defn- subcommand-opts
+  "Parse `args`, which may hold at most one argument besides the options;
+   returns [options argument]."
+  [args specs]
+  (let [{:keys [options arguments errors]} (cli/parse-opts args specs)]
+    (when-let [e (or (seq errors)
+                     (when (next arguments) [(str "unexpected argument " (pr-str (second arguments)))]))]
+      (throw (ex-info (str/join "\n" e) {})))
+    [options (first arguments)]))
+
+(defn inputs-command
+  "`fleur inputs DOC [--template | --samplesheet INPUT]` as a `cwl-runner`
+   command line."
+  [args]
+  (let [[{:keys [template samplesheet backend]} doc] (subcommand-opts args inputs-options)]
+    (when-not doc (throw (ex-info "which workflow?" {})))
+    (concat (when backend ["--backend" backend])
+            (cond samplesheet ["--make-samplesheet" samplesheet doc]
+                  template ["--make-template" doc]
+                  :else [doc "--help"]))))
+
+(defn- subcommand!
+  "Run `fleur CMD args`. Exits the JVM."
+  [cmd args]
+  (binding [*command* (str "fleur " cmd)]
+    (if (= cmd "run")
+      (run-cli args)
+      (let [args (try
+                   (case cmd
+                     "version" ["--version"]
+                     "rerun" (rerun-command args)
+                     "inputs" (inputs-command args)
+                     "report" (let [[options run] (subcommand-opts args report-options)]
+                                (write-report! (cli-workdir options (effective-config options)) run (:output options))
+                                nil))
+                   (catch Exception e
+                     (exit-error! 2 (str (ex-message e) "\n(see: " *command* " --help)"))))]
+        (if args (run-cli args) (System/exit 0))))))
+
+(defn -main [& args]
+  (if-let [[_ cmd] (some->> (first args) (re-matches #"--fleur-command=(.*)"))]
+    (subcommand! cmd (rest args))
+    (run-cli args)))

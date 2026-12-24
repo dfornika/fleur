@@ -21,7 +21,9 @@
   (b/delete {:path "target"}))
 
 (defn uber [_]
-  (clean nil)
+  ;; only what this builds: target/ also holds the terminal view (fleur-tui)
+  (b/delete {:path class-dir})
+  (b/delete {:path uber-file})
   (b/copy-dir {:src-dirs ["src" "resources"]
                :target-dir class-dir})
   ;; AOT-compile every namespace under src/, not just those reachable from

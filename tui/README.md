@@ -13,7 +13,7 @@ page is for working on it.
 ```bash
 cd tui
 go build -o fleur-tui .
-./fleur-tui -w ../work
+./fleur-tui -w ../work      # or, once built into ../target: fleur watch
 ```
 
 ## How it behaves

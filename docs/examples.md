@@ -30,7 +30,7 @@ recovering from failures. You choose the number of samples and how long tasks
 take:
 
 ```bash
-cwl-runner workflows/demo/demo.cwl --n 24 --min-secs 5 --max-secs 30
+fleur run workflows/demo/demo.cwl --n 24 --min-secs 5 --max-secs 30
 ```
 
 With `--fail-rate 0.1`, about a tenth of the samples break. The
@@ -43,7 +43,7 @@ Statistics for each sample's reads, and a pass or fail report. It finishes in
 seconds:
 
 ```bash
-cwl-runner --outdir out workflows/read-qc/read-qc.cwl \
+fleur run --outdir out workflows/read-qc/read-qc.cwl \
   --samples workflows/test-data/short-reads/samplesheet.csv
 ```
 
@@ -52,7 +52,7 @@ cwl-runner --outdir out workflows/read-qc/read-qc.cwl \
 Aligns one sample to a reference and calls variants:
 
 ```bash
-cwl-runner --container-engine apptainer --outdir out \
+fleur run --container-engine apptainer --outdir out \
   workflows/variant-calling/variant-calling.cwl \
   workflows/variant-calling/variant-calling-job.yml
 ```
@@ -63,7 +63,7 @@ The shape of most cohort pipelines: index the reference once, align each
 sample in parallel, then call variants across all of them.
 
 ```bash
-cwl-runner --container-engine apptainer --outdir out \
+fleur run --container-engine apptainer --outdir out \
   workflows/multi-sample-variant-calling/multi-sample-variant-calling.cwl \
   workflows/multi-sample-variant-calling/multi-sample-variant-calling-job.yml
 ```
@@ -73,7 +73,7 @@ cwl-runner --container-engine apptainer --outdir out \
 Searches a genome for each gene in a panel with BLAST:
 
 ```bash
-cwl-runner --container-engine apptainer --outdir out \
+fleur run --container-engine apptainer --outdir out \
   workflows/gene-detection/gene-detection.cwl \
   workflows/gene-detection/gene-detection-job.yml
 ```

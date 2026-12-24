@@ -8,18 +8,20 @@ offline, so you can email it or keep it with the results.
 
 ## Make one
 
-Add `--report` to a run. The report is written when the run ends, whether it
-succeeded or failed:
+From the directory you started the run in:
 
 ```bash
-cwl-runner --report run.html workflow.cwl --samples samplesheet.csv
+fleur report                          # the latest run
+fleur report brave_curie -o run.html  # another one, by name or id
 ```
 
-Or make one afterwards, from the directory you started the run in:
+Without `-o`, the file is named after the run, such as `brave_curie.html`.
+
+To have one written whenever a run ends, whether it succeeded or failed, add
+`--report`:
 
 ```bash
-cwl-runner --report run.html                      # the last run
-cwl-runner --report run.html --run brave_curie    # an earlier one, by name or id
+fleur run --report run.html workflow.cwl --samples samplesheet.csv
 ```
 
 If the run used `-w`, give the same `-w` here. This also works while a run is

@@ -34,7 +34,7 @@ h                    ;=> #fleur/run[brave_curie running 3 executed, 0 cached]
 
 - a CWL file path, or an already-loaded process map;
 - the inputs: a map, a JSON/YAML job file path, or a vector of CLI input
-  flags (the same flags as `cwl-runner doc.cwl --help` lists; see
+  flags (the same flags as `fleur inputs doc.cwl` lists; see
   [inputs.md](inputs.md));
 - options: those of `fleur.process/run` (`:outdir`, `:resume`, `:cache`,
   `:container-engine`, `:executor-kind`, ...), plus `:workdir` (default
@@ -155,7 +155,7 @@ exit code, and the steps and tasks that were still running are `:cancelled`.
 ## Fix and rerun
 
 When a run fails, the failed task is data, and the fix-rerun loop reuses
-everything that did not change. (Outside the REPL, `cwl-runner --rerun RUN
+everything that did not change. (Outside the REPL, `fleur rerun RUN
 [--from STEP]` and the TUI's `r`/`R` keys do the same for a run started by
 `cwl-runner`.)
 

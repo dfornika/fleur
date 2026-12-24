@@ -2,7 +2,8 @@
 // run is followed live through its control socket (and can be cancelled); a
 // finished one is replayed from its recorded events.
 //
-//	fleur-tui [-w WORKDIR] [RUN]
+//	fleur-tui [-w WORKDIR] [RUN]     (or: fleur watch)
+//	fleur-tui [-w WORKDIR] -l        (or: fleur runs)
 //
 // RUN is a run name, id or unique id prefix (default: the most recent run).
 package main
@@ -11,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -23,7 +25,9 @@ import (
 var version = "dev"
 
 func main() {
-	workdir := flag.String("w", defaultWorkdir(), "Fleur work directory (default $FLEUR_WORKDIR, else ./work)")
+	workdir := defaultWorkdir()
+	flag.StringVar(&workdir, "w", workdir, "work directory (default $FLEUR_WORKDIR, else ./work)")
+	flag.StringVar(&workdir, "workdir", workdir, "the same as -w")
 	list := flag.Bool("l", false, "list the runs in the work directory and exit")
 	showVersion := flag.Bool("version", false, "show the version and exit")
 	flag.Usage = func() {
@@ -32,7 +36,14 @@ func main() {
 			"RUN is a run name, id or id prefix (default: the most recent run).\n\n")
 		flag.PrintDefaults()
 	}
-	flag.Parse()
+	args := parseArgs(flag.CommandLine, os.Args[1:])
+	if len(args) > 1 || *list && len(args) > 0 {
+		fail(fmt.Errorf("unexpected argument %q", args[len(args)-1]))
+	}
+	ref := ""
+	if len(args) == 1 {
+		ref = args[0]
+	}
 
 	if *showVersion {
 		fmt.Println("fleur-tui", version)
@@ -40,21 +51,15 @@ func main() {
 	}
 
 	if *list {
-		runs, err := fleur.Runs(*workdir)
+		runs, err := fleur.Runs(workdir)
 		if err != nil {
 			fail(err)
 		}
-		for _, r := range runs {
-			live := ""
-			if r.Live() {
-				live = "  (running)"
-			}
-			fmt.Printf("%-24s %s%s\n", r.Name, r.ID, live)
-		}
+		fmt.Print(ui.RunList(runs, time.Now()))
 		return
 	}
 
-	run, err := fleur.FindRun(*workdir, flag.Arg(0))
+	run, err := fleur.FindRun(workdir, ref)
 	if err != nil {
 		fail(err)
 	}
@@ -76,6 +81,19 @@ func main() {
 	}
 }
 
+// parseArgs parses flags before and after the other arguments (package flag
+// stops at the first one), and returns those.
+func parseArgs(fs *flag.FlagSet, args []string) []string {
+	var rest []string
+	for {
+		fs.Parse(args) // exits on an error
+		if fs.NArg() == 0 {
+			return rest
+		}
+		rest, args = append(rest, fs.Arg(0)), fs.Args()[1:]
+	}
+}
+
 func defaultWorkdir() string {
 	if w := os.Getenv("FLEUR_WORKDIR"); w != "" {
 		return w
@@ -84,6 +102,6 @@ func defaultWorkdir() string {
 }
 
 func fail(err error) {
-	fmt.Fprintln(os.Stderr, "fleur-tui:", err)
+	fmt.Fprintln(os.Stderr, "fleur:", err)
 	os.Exit(1)
 }

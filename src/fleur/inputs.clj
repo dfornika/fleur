@@ -846,8 +846,9 @@
 
 (defn help-text
   "Usage text listing the document's inputs as flags: type, required or
-   default, label and doc."
-  [doc doc-path]
+   default, label and doc. `command` is how to run it (`cwl-runner`)."
+  ([doc doc-path] (help-text doc doc-path "cwl-runner"))
+  ([doc doc-path command]
   (let [defs (types/schema-defs doc)
         inputs (declared-inputs doc)
         title (or (some-> (:label doc) str) (.getName (io/file doc-path)))
@@ -857,7 +858,7 @@
      (concat
       [(str "Inputs of " doc-path ": " title)
        ""
-       (str "Usage: cwl-runner [options] " doc-path " [job.yml] [input flags]")
+       (str "Usage: " command " [options] " doc-path " [job.yml] [input flags]")
        ""]
       (for [in inputs
             :let [kind (flag-kind (:type in) defs)
@@ -882,7 +883,7 @@
                          (when (= kind :records) "\n        or a file pattern, e.g. 'fastq/*_R{1,2}.fastq.gz'")))])))
       [""
        "Flags override values from the job file. Relative paths resolve against the"
-       "current directory; samplesheet paths against the sheet's directory."]))))
+       "current directory; samplesheet paths against the sheet's directory."])))))
 
 (defn- placeholder [t defs depth]
   (let [nn (non-null t defs)
@@ -910,7 +911,7 @@
   [doc doc-path]
   (let [defs (types/schema-defs doc)
         gen (fn [v] (yaml/generate-string v :dumper-options {:flow-style :block}))]
-    (str "# Job file for " doc-path " (cwl-runner --make-template)\n"
+    (str "# Job file for " doc-path "\n"
          (str/join
           "\n"
           (for [in (declared-inputs doc)

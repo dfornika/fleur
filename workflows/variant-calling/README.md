@@ -39,7 +39,7 @@ between steps as CWL `secondaryFiles` (`.amb/.ann/.bwt/.pac/.sa`, `.fai`, `.bai`
 Build the `cwl-runner` (see the repo root) and run:
 
 ```bash
-cwl-runner workflows/variant-calling/variant-calling.cwl \
+fleur run workflows/variant-calling/variant-calling.cwl \
            workflows/variant-calling/variant-calling-job.yml
 ```
 

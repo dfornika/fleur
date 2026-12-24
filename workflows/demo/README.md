@@ -57,14 +57,14 @@ From the repository root, run 100 samples, 8 at a time, with some transient
 failures:
 
 ```bash
-cwl-runner -c workflows/demo/fleur.yml --max-cores 8 workflows/demo/demo.cwl --n 100 --min-secs 10 --max-secs 60 --flaky-rate 0.05
+fleur run -c workflows/demo/fleur.yml --max-cores 8 workflows/demo/demo.cwl --n 100 --min-secs 10 --max-secs 60 --flaky-rate 0.05
 ```
 
 Then attach the TUI from another terminal. It picks the latest run in the
 work dir:
 
 ```bash
-tui/fleur-tui -w work
+fleur watch
 ```
 
 ## Fix and rerun
@@ -73,7 +73,7 @@ With `fail_rate`, the failure is in one task's command line only (a `--fail`
 flag), so it behaves like a bug in one sample:
 
 ```bash
-cwl-runner -c workflows/demo/fleur.yml workflows/demo/demo.cwl --n 24 --fail-rate 0.1
+fleur run -c workflows/demo/fleur.yml workflows/demo/demo.cwl --n 24 --fail-rate 0.1
 ```
 
 The run stops at the first failure, which is CWL's fail-fast. Every task
@@ -82,7 +82,7 @@ with `--fail-rate 0` and add `--resume`. Only the failed sample's failed
 step and everything downstream of it run again:
 
 ```bash
-cwl-runner -c workflows/demo/fleur.yml --resume workflows/demo/demo.cwl --n 24 --fail-rate 0
+fleur run -c workflows/demo/fleur.yml --resume workflows/demo/demo.cwl --n 24 --fail-rate 0
 ```
 
 The REPL equivalent:

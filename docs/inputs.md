@@ -16,14 +16,14 @@ cd workflows/test-data/short-reads
 ## Input flags
 
 ```
-cwl-runner [options] <document.cwl> [<job.yml>] [--<input> value ...]
+fleur run [options] <document.cwl> [<job.yml>] [--<input> value ...]
 ```
 
 Every input of the document is a flag. To list them with their types,
 defaults and docs:
 
 ```bash
-cwl-runner ../../read-qc/read-qc.cwl --help
+fleur inputs ../../read-qc/read-qc.cwl
 ```
 
 ```
@@ -52,7 +52,7 @@ Values are parsed by declared type:
 - `-` and `_` are interchangeable: `--min-mean-quality` = `--min_mean_quality`.
 - `--name=value` works as well as `--name value`.
 - Flags override values from a job file given before them:
-  `cwl-runner wf.cwl job.yml --threads 16`.
+  `fleur run wf.cwl job.yml --threads 16`.
 - Fleur's own options normally go before the document, but are accepted
   after it too (`... --samples s.csv -q --outdir out`) unless an input has
   the same name.
@@ -71,7 +71,7 @@ An input that is an array of records (nf-core style samples) takes a
 samplesheet:
 
 ```bash
-cwl-runner ../../read-qc/read-qc.cwl --samples samplesheet.csv
+fleur run ../../read-qc/read-qc.cwl --samples samplesheet.csv
 ```
 
 ```csv
@@ -106,7 +106,7 @@ object literal).
 `--make-samplesheet INPUT` prints the header to start from:
 
 ```bash
-cwl-runner --make-samplesheet samples ../../read-qc/read-qc.cwl   # id,r1,r2
+fleur inputs ../../read-qc/read-qc.cwl --samplesheet samples   # id,r1,r2
 ```
 
 ### Parallel arrays
@@ -116,7 +116,7 @@ Workflows written with parallel arrays instead of records (`ids: string[]`,
 sheet, column by column:
 
 ```bash
-cwl-runner --sheet samplesheet.csv --map id=ids,r1=r1s,r2=r2s wf.cwl
+fleur run --sheet samplesheet.csv --map id=ids,r1=r1s,r2=r2s wf.cwl
 ```
 
 Without `--map`, columns fill the array inputs with the same name.
@@ -127,7 +127,7 @@ Like Nextflow's `fromFilePairs`, a quoted file pattern builds one record per
 sample:
 
 ```bash
-cwl-runner ../../read-qc/read-qc.cwl --samples 'fastq/*_R{1,2}.fastq.gz'
+fleur run ../../read-qc/read-qc.cwl --samples 'fastq/*_R{1,2}.fastq.gz'
 ```
 
 - The files are grouped by what the wildcards (`*`, `?`, `[...]`, `**`)
@@ -152,7 +152,7 @@ placeholder when required, or `null` when optional, with types and docs as
 comments.
 
 ```bash
-cwl-runner ../../read-qc/read-qc.cwl --make-template > job.yml
+fleur inputs ../../read-qc/read-qc.cwl --template > job.yml
 ```
 
 Every run records the input object it started with in the work directory, with
@@ -165,14 +165,14 @@ work/.fleur/runs/<run-id>/inputs.json
 So a run started from flags or a samplesheet can be repeated exactly:
 
 ```bash
-cwl-runner ../../read-qc/read-qc.cwl work/.fleur/runs/<run-id>/inputs.json
+fleur run ../../read-qc/read-qc.cwl work/.fleur/runs/<run-id>/inputs.json
 ```
 
 ## Example: a cohort from a samplesheet
 
 ```bash
 cd workflows/test-data/short-reads
-cwl-runner --container-engine apptainer --outdir out \
+fleur run --container-engine apptainer --outdir out \
   ../../multi-sample-variant-calling/multi-sample-variant-calling.cwl \
   --reference reference.fasta --truth truth.tsv --samples samplesheet.csv
 ```

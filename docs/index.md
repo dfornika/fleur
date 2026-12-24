@@ -27,8 +27,8 @@ Every workflow input is a command-line flag, so you don't have to write a job
 file. An array of samples takes a CSV, or a file pattern:
 
 ```bash
-cwl-runner variants.cwl --reference ref.fasta --samples samplesheet.csv
-cwl-runner variants.cwl --reference ref.fasta --samples 'fastq/*_R{1,2}.fastq.gz'
+fleur run variants.cwl --reference ref.fasta --samples samplesheet.csv
+fleur run variants.cwl --reference ref.fasta --samples 'fastq/*_R{1,2}.fastq.gz'
 ```
 
 [Giving a workflow its inputs](inputs.md)
@@ -40,7 +40,7 @@ Fix the problem and resume: finished tasks whose inputs and command haven't
 changed are reused.
 
 ```bash
-cwl-runner --resume variants.cwl --reference ref.fasta --samples samplesheet.csv
+fleur run --resume variants.cwl --reference ref.fasta --samples samplesheet.csv
 ```
 
 [Resume and rerun](resume.md)
@@ -52,7 +52,7 @@ switches a pipeline to SLURM and Apptainer, sets resources per step, and
 retries tasks that ran out of memory with more of it.
 
 ```bash
-cwl-runner -p hpc variants.cwl --reference ref.fasta --samples samplesheet.csv
+fleur run -p hpc variants.cwl --reference ref.fasta --samples samplesheet.csv
 ```
 
 [SLURM clusters](slurm.md)
