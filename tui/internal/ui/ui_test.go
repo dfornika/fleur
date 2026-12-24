@@ -569,3 +569,46 @@ func TestRowsDifferByPosition(t *testing.T) {
 		seen[l] = true
 	}
 }
+
+func TestCtrlCAsksWhenTheRunWasStartedHere(t *testing.T) {
+	quits := func(m Model, key tea.KeyPressMsg) (Model, bool) {
+		next, cmd := m.Update(key)
+		if cmd == nil {
+			return next.(Model), false
+		}
+		msgs := []tea.Msg{cmd()}
+		if b, ok := msgs[0].(tea.BatchMsg); ok {
+			msgs = nil
+			for _, c := range b {
+				msgs = append(msgs, c())
+			}
+		}
+		for _, msg := range msgs {
+			if _, quit := msg.(tea.QuitMsg); quit {
+				return next.(Model), true
+			}
+		}
+		return next.(Model), false
+	}
+	ctrlC := tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+	m := replayModel(t)
+	m.run.ID = "r1"
+	m.client, m.st.Run.Status = &fleur.Client{}, "running"
+	if _, quit := quits(m, ctrlC); !quit {
+		t.Error("watching a run started elsewhere: ctrl+c just leaves")
+	}
+	asked, quit := quits(m.Started(), ctrlC)
+	if quit || asked.confirm != "leave" || !strings.Contains(asked.status, "leave it running") {
+		t.Errorf("quit %v, confirm %q, status %q", quit, asked.confirm, asked.status)
+	}
+	if _, quit := quits(asked, tea.KeyPressMsg{Code: 'q', Text: "q"}); !quit {
+		t.Error("q leaves it running")
+	}
+	if stay, quit := quits(asked, tea.KeyPressMsg{Code: 'x', Text: "x"}); quit || stay.confirm != "" || stay.status != "" {
+		t.Error("any other key stays")
+	}
+	m.st.Run.Status = "succeeded"
+	if _, quit := quits(m.Started(), ctrlC); !quit {
+		t.Error("nothing to ask once the run has ended")
+	}
+}

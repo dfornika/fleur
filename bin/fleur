@@ -69,6 +69,7 @@ that haven't changed. RUN is a run's name or id (default: the latest run).
 Start it from the directory the run was started in.
 
       --from STEP     run STEP again even if it hasn't changed (repeatable)
+      --watch         watch it in the terminal; it runs in the background
       --report FILE   write an HTML report when it ends
   -w, --workdir DIR   the work directory (default: $FLEUR_WORKDIR, else ./work)
 
@@ -129,6 +130,14 @@ view() {
   exit 1
 }
 
+# watched CMD [arg ...]: `fleur run|rerun --watch`. The terminal view starts
+# the run in the background.
+watched() {
+  local cmd="$1" args=() a; shift
+  for a in "$@"; do [[ "$a" == --watch ]] || args+=("$a"); done
+  view -start "$cmd" ${args[@]+"${args[@]}"}
+}
+
 cmd="${1:-help}"
 [[ $# -eq 0 ]] || shift
 
@@ -136,12 +145,16 @@ case "$cmd" in
   -h|--help) usage; exit ;;
   -V|--version|version) runner version ;;
   help) if [[ $# -gt 0 ]]; then command_help "$1"; else usage; fi; exit ;;
-  run) runner run "$@" ;;            # `--help` may be about a workflow's inputs
+  run) ;;                            # `--help` may be about a workflow's inputs
   watch|runs|rerun|report|inputs)
     for a in "$@"; do
       case "$a" in -h|--help) command_help "$cmd"; exit ;; esac
     done ;;
   *) unknown "$cmd" ;;
+esac
+
+case "$cmd" in
+  run|rerun) for a in "$@"; do [[ "$a" != --watch ]] || watched "$cmd" "$@"; done ;;
 esac
 
 case "$cmd" in

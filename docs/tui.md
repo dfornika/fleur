@@ -1,7 +1,7 @@
 # Watching a run
 
 `fleur run` shows a live summary while it runs. For more, open `fleur watch`
-beside it: every step and task, their logs and files, and buttons to filter,
+beside it, or start the run with `--watch`: every step and task, their logs and files, and buttons to filter,
 cancel and rerun. It works on finished runs too.
 
 ![The terminal view of a running pipeline](assets/tui-dark.png#only-dark){ .shot }
@@ -9,8 +9,8 @@ cancel and rerun. It works on finished runs too.
 
 ## Open it
 
-It comes with [Fleur](install.md). Start a run in one terminal, and in another,
-from the same directory:
+It comes with [Fleur](install.md). While a run is going, or after it has ended,
+from the directory you started it in:
 
 ```bash
 fleur watch                        # the latest run in ./work
@@ -19,6 +19,26 @@ fleur watch brave_curie            # one run, by name or id
 ```
 
 Closing it with `q` doesn't affect the run.
+
+## Start and watch
+
+`--watch` starts a run and opens the view on it:
+
+```bash
+fleur run --watch workflow.cwl --samples samplesheet.csv
+fleur rerun --watch
+```
+
+The run goes on in the background, so it keeps running if you press `q`, close
+the terminal or lose your connection. `fleur watch` brings the view back.
+
+To stop the run, press `c`. `Ctrl-C` asks whether to stop it or leave it
+running.
+
+If the run has ended when you close the view, you get its errors, and its exit
+status. The description of the outputs goes to `outputs.json`, as for any run in
+a terminal. What Fleur printed is kept in `run.log`, in the run's directory
+under `.fleur/runs`.
 
 ## Find your way around
 

@@ -143,6 +143,10 @@ sacct -j 4711 -o JobID,State,ExitCode,MaxRSS,Elapsed
 `--log-file run.edn` writes a detailed log: every command, job id, state
 change and retry. `-v` shows commands on stderr.
 
+Add `--watch` to follow the run in the [terminal view](tui.md#start-and-watch).
+The run then also survives a dropped connection to the login node, as long as
+your site doesn't end people's processes when they log out.
+
 To see how much of the memory and cores you asked for each step really used,
 make a [report](report.md) with `fleur report`.
 

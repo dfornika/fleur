@@ -50,7 +50,7 @@ func Runner() (string, error) {
 // (`cwl-runner --rerun`); `from` (a step glob, optional) runs that step
 // again even if unchanged.
 func RerunArgs(workdir string, run Run, from string) []string {
-	args := []string{"-w", workdir, "--no-progress", "--rerun", run.ID}
+	args := []string{"-w", workdir, "--rerun", run.ID}
 	if from != "" {
 		args = append(args, "--from", from)
 	}

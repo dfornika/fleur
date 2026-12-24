@@ -24,6 +24,12 @@ fleur run [options] <document.cwl> [<job.json|job.yml>] [--<input> value ...]
 Fleur's options go before the document, and the workflow's own inputs after it.
 See [Giving a workflow its inputs](inputs.md).
 
+### Watching
+
+| option | |
+|---|---|
+| `--watch` | open the [terminal view](tui.md#start-and-watch) on the run, which goes on in the background |
+
 ### Outputs
 
 | option | |
@@ -97,6 +103,7 @@ See [Configuration](config.md).
 
 | option | |
 |---|---|
+| `--watch` | open the terminal view on it |
 | `--from STEP` | run `STEP` again even if unchanged (repeatable) |
 | `--report FILE` | write a report when it ends |
 | `-w`, `--workdir DIR` | the work directory |

@@ -398,8 +398,14 @@ for `report`, does them. The subcommand is an argument, not an environment
 variable, so that a `cwl-runner` started inside a task does not inherit it; it
 is not part of the recorded `:command-line`. `*command*` is the name used in
 messages. `cwl-runner` keeps its own behaviour for other CWL tools and
-cwltest. Still to do: `fleur run --watch` (a detached run with the TUI in
-front) and `fleur clean`.
+cwltest. `fleur run|rerun --watch` execs `fleur-tui -start CMD args...`
+(`tui/internal/fleur/start.go`): it starts `cwl-runner --fleur-command=CMD
+--fleur-detached=FILE args...` in its own session (`setsid`), so the run
+outlives the view and its terminal; the JVM names the run in FILE
+(`*detached*`, `announce!`), and its output, quiet, goes to the run's
+`run.log`, printed when the view closes after the run has ended. If the run
+never starts, its output is printed and its exit status returned. In such a
+view `ctrl+c` asks (cancel, or leave it running). Still to do: `fleur clean`.
 
 ### Run feedback / logging (`fleur.log`, Telemere)
 Runs emit structured feedback through `fleur.log` (built on Telemere). Two

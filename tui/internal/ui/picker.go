@@ -201,7 +201,7 @@ func (m Model) pickerView(inner int) string {
 // pickerKey handles a key while the picker is shown.
 func (m Model) pickerKey(key string) (Model, tea.Cmd) {
 	switch key {
-	case "q", "ctrl+c":
+	case "q":
 		return m, tea.Quit
 	case "esc", "o":
 		m.picking = false

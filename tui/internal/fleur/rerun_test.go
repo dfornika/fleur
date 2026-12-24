@@ -11,7 +11,7 @@ import (
 
 func TestRerunArgs(t *testing.T) {
 	r := Run{ID: "abc"}
-	if got := RerunArgs("/w", r, ""); !slices.Equal(got, []string{"-w", "/w", "--no-progress", "--rerun", "abc"}) {
+	if got := RerunArgs("/w", r, ""); !slices.Equal(got, []string{"-w", "/w", "--rerun", "abc"}) {
 		t.Error(got)
 	}
 	if got := RerunArgs("/w", r, "per/align"); !slices.Equal(got[len(got)-2:], []string{"--from", "per/align"}) {
@@ -63,7 +63,7 @@ func TestRerun(t *testing.T) {
 		t.Errorf("found %+v", nr)
 	}
 	args, _ := os.ReadFile(filepath.Join(filepath.Dir(os.Getenv("FLEUR_CWL_RUNNER")), "args"))
-	if want := cwd + " -w " + workdir + " --no-progress --rerun old-run --from per/align"; strings.TrimSpace(string(args)) != want {
+	if want := cwd + " -w " + workdir + " --rerun old-run --from per/align"; strings.TrimSpace(string(args)) != want {
 		t.Errorf("ran %q, want %q", args, want)
 	}
 
