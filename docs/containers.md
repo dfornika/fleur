@@ -21,7 +21,7 @@ available inside the container, and collects the outputs.
 | `none` | ignore images and use the software installed on this machine |
 
 ```bash
-cwl-runner --container-engine apptainer workflow.cwl job.yml
+fleur run --container-engine apptainer workflow.cwl job.yml
 ```
 
 To make a choice permanent, set it in your

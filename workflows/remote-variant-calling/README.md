@@ -20,7 +20,7 @@ The tools run in containers (biocontainers images), so you need Docker or
 Apptainer. From the repository root:
 
 ```bash
-cwl-runner --container-engine apptainer -c workflows/remote-variant-calling/fleur.yml \
+fleur run --container-engine apptainer -c workflows/remote-variant-calling/fleur.yml \
   --outdir results \
   workflows/remote-variant-calling/remote-variant-calling.cwl \
   --reference workflows/test-data/short-reads/reference.fasta \

@@ -40,7 +40,7 @@ A tool runs on its own, which is handy for testing. Its input `text` is a
 flag:
 
 ```bash
-cwl-runner count-words.cwl --text fox.txt
+fleur run count-words.cwl --text fox.txt
 ```
 
 The result is a JSON description of the outputs. In a terminal it goes to
@@ -102,10 +102,10 @@ parallel.
 Ask Fleur what the workflow takes:
 
 ```console
-$ cwl-runner words.cwl --help
+$ fleur inputs words.cwl
 Inputs of words.cwl: words.cwl
 
-Usage: cwl-runner [options] words.cwl [job.yml] [input flags]
+Usage: fleur run [options] words.cwl [job.yml] [input flags]
 
   --texts FILE...                   File[]  (required)
         Text files to count
@@ -115,7 +115,7 @@ Usage: cwl-runner [options] words.cwl [job.yml] [input flags]
 ## Run it
 
 ```bash
-cwl-runner --outdir results words.cwl --texts fox.txt hamlet.txt whale.txt
+fleur run --outdir results words.cwl --texts fox.txt hamlet.txt whale.txt
 ```
 
 `--outdir` puts the final outputs somewhere easy to find:
@@ -136,7 +136,7 @@ Make one file longer, then run the same command with `--resume`:
 
 ```bash
 echo "one two three four five six seven" > fox.txt
-cwl-runner --resume --outdir results words.cwl --texts fox.txt hamlet.txt whale.txt
+fleur run --resume --outdir results words.cwl --texts fox.txt hamlet.txt whale.txt
 ```
 
 ```text

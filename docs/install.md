@@ -31,12 +31,10 @@ that aren't released yet.
     ln -sf ~/.local/share/fleur/bin/* ~/.local/bin/
     ```
 
-This installs two commands: `cwl-runner`, which runs workflows, and
-[`fleur-tui`](tui.md), which shows runs in your terminal. Check them:
+This installs the `fleur` command. Check it:
 
 ```bash
-cwl-runner --version
-fleur-tui -version
+fleur version
 ```
 
 ??? note "If you see `command not found`"
@@ -48,11 +46,16 @@ fleur-tui -version
     export PATH="$HOME/.local/bin:$PATH"
     ```
 
-    If another CWL runner is installed, `which cwl-runner` shows which one you
-    get: `cwltool` also provides a command with this name.
+??? note "The other commands"
+
+    Two more commands come with it. `cwl-runner` does the same as `fleur run`,
+    under the name that other CWL tools expect. If `cwltool` is installed too,
+    it also provides a `cwl-runner`; `which cwl-runner` shows which one you get.
+    `fleur-tui` is the program behind `fleur watch`.
 
 To update, run the download commands again. To remove Fleur, delete
-`~/.local/share/fleur` and the two links in `~/.local/bin`.
+`~/.local/share/fleur` and the `fleur`,
+`fleur-tui` and `cwl-runner` links in `~/.local/bin`.
 
 ### For everyone on a cluster
 
@@ -71,14 +74,14 @@ The demo pipeline needs only `python3`. It does no real work, so it's a safe
 way to see a run:
 
 ```bash
-cwl-runner ~/.local/share/fleur/workflows/demo/demo.cwl --n 8 --min-secs 1 --max-secs 5
+fleur run ~/.local/share/fleur/workflows/demo/demo.cwl --n 8 --min-secs 1 --max-secs 5
 ```
 
 While it runs, open the terminal view from the same directory in a second
 terminal:
 
 ```bash
-fleur-tui
+fleur watch
 ```
 
 Next: [write your first workflow](tutorial.md).
@@ -94,7 +97,7 @@ cd fleur
 clojure -T:build uber
 (cd tui && go build -o ../target/fleur-tui .)
 mkdir -p ~/.local/bin
-ln -sf "$(pwd)/bin/cwl-runner" "$(pwd)/target/fleur-tui" ~/.local/bin/
+ln -sf "$(pwd)/bin/fleur" "$(pwd)/bin/cwl-runner" ~/.local/bin/
 ```
 
 To update, run `git pull` and the two build commands again.

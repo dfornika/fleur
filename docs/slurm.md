@@ -51,7 +51,7 @@ and stops with an error naming the offending setting, e.g.
 Check what Fleur will use:
 
 ```bash
-cwl-runner -p hpc --show-config
+fleur run -p hpc --show-config
 ```
 
 How resources map to SLURM:
@@ -78,7 +78,7 @@ Run from a login node, inside `tmux`/`screen` (the Fleur process must keep
 running while the jobs run), or submit Fleur itself as a long, small job:
 
 ```bash
-cwl-runner -p hpc --outdir results/ workflow.cwl job.yml > outputs.json
+fleur run -p hpc --outdir results/ workflow.cwl job.yml > outputs.json
 ```
 
 stderr shows progress: on a terminal, a live view of the steps with the
@@ -100,8 +100,8 @@ the problem and resume. Tasks whose inputs, command and container are
 unchanged are reused, not resubmitted:
 
 ```bash
-cwl-runner -p hpc --resume workflow.cwl job.yml          # resume the last run
-cwl-runner -p hpc --resume brave_curie workflow.cwl job.yml   # a specific run
+fleur run -p hpc --resume workflow.cwl job.yml          # resume the last run
+fleur run -p hpc --resume brave_curie workflow.cwl job.yml   # a specific run
 ```
 
 Changing only resources (e.g. more `mem` in the config) does not invalidate
@@ -113,7 +113,7 @@ The error names the step, the SLURM job id, the reason and the task's work
 directory:
 
 ```
-cwl-runner error: align/3 failed (exit 137, oom) on attempt 3
+fleur error: align/3 failed (exit 137, oom) on attempt 3
   job: 4711 (OUT_OF_MEMORY)
   work dir: /scratch/me/fleur-work/3f/9a1c...
   stderr (last lines): ...
@@ -144,7 +144,7 @@ sacct -j 4711 -o JobID,State,ExitCode,MaxRSS,Elapsed
 change and retry. `-v` shows commands on stderr.
 
 To see how much of the memory and cores you asked for each step really used,
-make a [report](report.md) of the run.
+make a [report](report.md) with `fleur report`.
 
 ## Troubleshooting
 

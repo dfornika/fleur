@@ -8,7 +8,7 @@ it can reuse any task whose inputs and command haven't changed.
 Add `--resume` to the command you ran before:
 
 ```bash
-cwl-runner --resume workflow.cwl job.yml
+fleur run --resume workflow.cwl job.yml
 ```
 
 The plain log marks reused tasks with `↺ … (cached)`, and the summary at the
@@ -17,7 +17,7 @@ end counts them: `2 tasks executed, 2 cached`.
 To resume from an older run, give its name or id:
 
 ```bash
-cwl-runner --resume brave_curie workflow.cwl job.yml
+fleur run --resume brave_curie workflow.cwl job.yml
 ```
 
 Use the same work directory each time. It's `./work` unless you set
@@ -25,12 +25,12 @@ Use the same work directory each time. It's `./work` unless you set
 
 ## Rerun without retyping the command
 
-`--rerun` repeats a run with the command line it was started with, and resumes
+`fleur rerun` repeats a run with the command line it was started with, and resumes
 from it. Start it from the directory where the run was started:
 
 ```bash
-cwl-runner --rerun last
-cwl-runner --rerun brave_curie
+fleur rerun
+fleur rerun brave_curie
 ```
 
 In the [terminal view](tui.md), `r` does the same for the run on screen.
@@ -41,7 +41,7 @@ In the [terminal view](tui.md), `r` does the same for the run on screen.
 whatever depends on its new outputs:
 
 ```bash
-cwl-runner --rerun last --from align
+fleur rerun --from align
 ```
 
 It accepts patterns, such as `--from 'per_sample/*'`, and can be repeated.
@@ -68,7 +68,7 @@ it's slower to start with large data. Use it for both the original run and the
 resumed one: tasks recorded in one mode aren't found in the other.
 
 ```bash
-cwl-runner --cache deep --resume workflow.cwl job.yml
+fleur run --cache deep --resume workflow.cwl job.yml
 ```
 
 ## Free up space

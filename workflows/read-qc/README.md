@@ -28,7 +28,7 @@ no containers. It runs in seconds and is part of the benchmark corpus
 From the repo root, with the synthetic dataset in `../test-data/short-reads`:
 
 ```bash
-cwl-runner --outdir out workflows/read-qc/read-qc.cwl workflows/read-qc/read-qc-job.yml
+fleur run --outdir out workflows/read-qc/read-qc.cwl workflows/read-qc/read-qc-job.yml
 ```
 
 ```
@@ -44,9 +44,9 @@ Without a job file, fill `samples` from the samplesheet or by discovering
 FASTQ pairs (see the repo's docs on running without a job file):
 
 ```bash
-cwl-runner workflows/read-qc/read-qc.cwl \
+fleur run workflows/read-qc/read-qc.cwl \
   --samples workflows/test-data/short-reads/samplesheet.csv --min_mean_quality 20
 
-cwl-runner workflows/read-qc/read-qc.cwl \
+fleur run workflows/read-qc/read-qc.cwl \
   --samples 'workflows/test-data/short-reads/fastq/*_R{1,2}.fastq.gz' --report_format json
 ```

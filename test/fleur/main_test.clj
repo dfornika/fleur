@@ -3,6 +3,23 @@
             [clojure.java.io :as io]
             [fleur.main :as main]))
 
+(deftest subcommands-test
+  (testing "fleur rerun: the run may come before or after the options"
+    (is (= ["--rerun" "last"] (main/rerun-command [])))
+    (is (= ["--rerun" "brave" "--from" "align" "-w" "/w"]
+           (main/rerun-command ["brave" "--from" "align" "-w" "/w"])
+           (main/rerun-command ["--from" "align" "brave" "-w" "/w"])))
+    (is (= ["--rerun" "last" "--from=align" "-q"] (main/rerun-command ["--from=align" "-q"])))
+    (is (thrown-with-msg? Exception #"one run at a time" (main/rerun-command ["a" "b"]))))
+  (testing "fleur inputs"
+    (is (= ["w.cwl" "--help"] (main/inputs-command ["w.cwl"])))
+    (is (= ["--make-template" "w.cwl"] (main/inputs-command ["w.cwl" "--template"])))
+    (is (= ["--backend" "clojure" "--make-samplesheet" "samples" "w.cwl"]
+           (main/inputs-command ["--samplesheet" "samples" "w.cwl" "--backend" "clojure"])))
+    (is (thrown-with-msg? Exception #"which workflow" (main/inputs-command [])))
+    (is (thrown-with-msg? Exception #"Unknown option" (main/inputs-command ["w.cwl" "--nope"])))
+    (is (thrown-with-msg? Exception #"unexpected argument \"b\"" (main/inputs-command ["a" "b"])))))
+
 (defn- with-temp-job [content f]
   (let [file (io/file (System/getProperty "java.io.tmpdir")
                       (str "fleur-job-" (System/nanoTime) ".json"))]

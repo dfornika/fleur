@@ -26,7 +26,7 @@ Config files are validated before anything runs. Every problem is reported
 at once, with its key path and a hint:
 
 ```
-cwl-runner: invalid config fleur.yml:
+fleur run: invalid config fleur.yml:
   - unknown key 'slurm.partiton' (did you mean 'partition'?); expected one of: account, clusterOptions, ...
   - slurm.queueSize: expected a positive integer, got 0
   - steps.align.mem: expected a memory size such as 512M, 32G or a number of MiB, got "lots"
@@ -179,5 +179,5 @@ profiles:
 ```
 
 ```bash
-cwl-runner -p hpc workflow.cwl job.yml
+fleur run -p hpc workflow.cwl job.yml
 ```

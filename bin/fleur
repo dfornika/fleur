@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+#
+# fleur - the command for running, watching and looking back at workflows.
+#
+# It hands each subcommand to the program that does it: cwl-runner (the
+# runner's jar, beside this script) or fleur-tui (the terminal view, a native
+# program, so `fleur watch` and `fleur runs` start at once). In a source
+# checkout, build them with:
+#   clojure -T:build uber
+#   (cd tui && go build -o ../target/fleur-tui .)
+set -euo pipefail
+
+# follow symlinks, so that a link on the PATH still finds the programs
+self="${BASH_SOURCE[0]}"
+while [[ -L "$self" ]]; do
+  link="$(readlink "$self")"
+  [[ "$link" == /* ]] || link="$(dirname "$self")/$link"
+  self="$link"
+done
+here="$(cd "$(dirname "$self")" && pwd)"
+
+usage() {
+  cat <<'EOF'
+Fleur runs Common Workflow Language (CWL) workflows.
+
+Usage: fleur <command> [...]
+
+  run <workflow.cwl> [inputs]   run a workflow
+  watch [RUN]                   watch a run in the terminal
+  runs                          list the runs so far
+  rerun [RUN]                   run again, reusing what hasn't changed
+  report [RUN]                  write an HTML report of a run
+  inputs <workflow.cwl>         show a workflow's inputs, or make a job file
+
+  help <command>                show a command's options
+  version                       show the version
+
+RUN is a run's name or id; without it, the latest run.
+Documentation: https://dfornika.github.io/fleur/
+EOF
+}
+
+command_help() {
+  case "$1" in
+    run) runner run --help ;;
+    watch) cat <<'EOF'
+Usage: fleur watch [-w DIR] [RUN]
+
+Watch a run in the terminal: its steps, tasks, logs and files. RUN is a run's
+name or id (default: the latest run). A finished run can be looked at too.
+Closing the view does not stop the run.
+
+  -w, --workdir DIR   the work directory (default: $FLEUR_WORKDIR, else ./work)
+EOF
+      ;;
+    runs) cat <<'EOF'
+Usage: fleur runs [-w DIR]
+
+List the runs in the work directory, latest last.
+
+  -w, --workdir DIR   the work directory (default: $FLEUR_WORKDIR, else ./work)
+EOF
+      ;;
+    rerun) cat <<'EOF'
+Usage: fleur rerun [RUN] [options]
+
+Run RUN again with the command line it was started with, reusing the tasks
+that haven't changed. RUN is a run's name or id (default: the latest run).
+Start it from the directory the run was started in.
+
+      --from STEP     run STEP again even if it hasn't changed (repeatable)
+      --report FILE   write an HTML report when it ends
+  -w, --workdir DIR   the work directory (default: $FLEUR_WORKDIR, else ./work)
+
+It also takes the options of `fleur run`, but the run's own ones win.
+EOF
+      ;;
+    report) cat <<'EOF'
+Usage: fleur report [RUN] [options]
+
+Write an HTML report of a run: its timeline, tasks, failures, and the CPU and
+memory it used. RUN is a run's name or id (default: the latest run).
+
+  -o, --output FILE   the file to write (default: the run's name, with .html)
+  -w, --workdir DIR   the work directory (default: $FLEUR_WORKDIR, else ./work)
+EOF
+      ;;
+    inputs) cat <<'EOF'
+Usage: fleur inputs <workflow.cwl> [options]
+
+List a workflow's inputs, with their types and defaults.
+
+      --template            print a job file (YAML) to fill in instead
+      --samplesheet INPUT   print the header of a samplesheet (CSV) for INPUT
+EOF
+      ;;
+    help|version) usage ;;
+    *) unknown "$1" ;;
+  esac
+}
+
+unknown() {
+  if [[ "$1" == *.cwl || -f "$1" ]]; then
+    echo "fleur: to run a workflow, use: fleur run $1" >&2
+  else
+    echo "fleur: unknown command '$1' (see: fleur help)" >&2
+  fi
+  exit 2
+}
+
+# runner CMD [arg ...]: the subcommands that cwl-runner does
+runner() {
+  local cmd="$1"; shift
+  exec "$here/cwl-runner" "--fleur-command=$cmd" "$@"
+}
+
+# view [arg ...]: the ones that the terminal view does
+view() {
+  local tui
+  for tui in "$here/fleur-tui" "$here/../target/fleur-tui" "$(command -v fleur-tui || true)"; do
+    if [[ -f "$tui" && -x "$tui" ]]; then
+      # what it reruns runs with
+      export FLEUR_CWL_RUNNER="${FLEUR_CWL_RUNNER:-$here/cwl-runner}"
+      exec "$tui" "$@"
+    fi
+  done
+  echo "fleur: the terminal view (fleur-tui) is not built." >&2
+  echo "  Build it with:  (cd $(dirname "$here")/tui && go build -o ../target/fleur-tui .)" >&2
+  exit 1
+}
+
+cmd="${1:-help}"
+[[ $# -eq 0 ]] || shift
+
+case "$cmd" in
+  -h|--help) usage; exit ;;
+  -V|--version|version) runner version ;;
+  help) if [[ $# -gt 0 ]]; then command_help "$1"; else usage; fi; exit ;;
+  run) runner run "$@" ;;            # `--help` may be about a workflow's inputs
+  watch|runs|rerun|report|inputs)
+    for a in "$@"; do
+      case "$a" in -h|--help) command_help "$cmd"; exit ;; esac
+    done ;;
+  *) unknown "$cmd" ;;
+esac
+
+case "$cmd" in
+  watch) view "$@" ;;
+  runs) view -l "$@" ;;
+  *) runner "$cmd" "$@" ;;
+esac

@@ -55,7 +55,7 @@ func (r Run) Live() bool { return r.Socket != "" }
 func Runs(workdir string) ([]Run, error) {
 	dirs, err := os.ReadDir(filepath.Join(workdir, ".fleur", "runs"))
 	if err != nil {
-		return nil, fmt.Errorf("no Fleur runs in %s: %w", workdir, err)
+		return nil, noRuns(workdir, err)
 	}
 	var runs []Run
 	for _, d := range dirs {
@@ -90,6 +90,14 @@ func Runs(workdir string) ([]Run, error) {
 	}
 	sort.SliceStable(runs, func(i, j int) bool { return runs[i].Start < runs[j].Start })
 	return runs, nil
+}
+
+// noRuns explains why the runs of workdir could not be listed.
+func noRuns(workdir string, err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("no Fleur runs in %s (use -w for another work directory)", workdir)
+	}
+	return fmt.Errorf("cannot list the runs in %s: %w", workdir, err)
 }
 
 // FindRun finds a run in workdir: ref "" is the most recent one, otherwise a

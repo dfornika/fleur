@@ -318,7 +318,7 @@
                                                     " [" (describe-opts (job-opts cfg task)) "]"
                                                     (when (permanent-sbatch-error? (str (:err r) "\n" (:out r)))
                                                       (str "; check the `slurm:` and `steps:` settings in your"
-                                                           " config (see `cwl-runner --show-config`)")))}
+                                                           " config (see `--show-config`)")))}
 
                                        :else
                                        (do (log/executor-warning!

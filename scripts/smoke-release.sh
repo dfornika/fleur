@@ -18,10 +18,14 @@ unset FLEUR_JAR FLEUR_WORKDIR XDG_CACHE_HOME
 cd "$tmp/run"
 
 expect() { [[ "$2" == *"$1"* ]] || { echo "smoke: expected '$1' in: $2" >&2; exit 1; }; }
+expect "$version" "$(fleur version)"
 expect "$version" "$(cwl-runner --version)"
 expect "$version" "$(fleur-tui -version)"
-cwl-runner --no-config --no-progress --outdir out "$tmp/fleur/workflows/demo/demo.cwl" --n 2 --min-secs 0 --max-secs 1 > out.json
+fleur run --no-config --no-progress --outdir out "$tmp/fleur/workflows/demo/demo.cwl" --n 2 --min-secs 0 --max-secs 1 > out.json
 expect cohort "$(cat out.json)"
 [[ -n "$(ls out)" ]]
-fleur-tui -l
+expect succeeded "$(fleur runs)"
+fleur report -o r.html
+[[ -s r.html ]]
+expect min_secs "$(fleur inputs "$tmp/fleur/workflows/demo/demo.cwl")"
 echo "smoke: ok"

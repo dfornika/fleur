@@ -5,6 +5,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest testing is use-fixtures]]
             [taoensso.telemere :as t]
+            [fleur.capture :as capture]
             [fleur.events :as events]
             [fleur.log :as log]
             [fleur.process :as process]
@@ -54,7 +55,7 @@
   (testing "running a real (non-Docker) workflow emits workflow + per-step events"
     (let [wf (pre/preprocess-file "resources/linear_math.cwl" {:backend :cwljava})
           {:keys [value signals]}
-          (t/with-signals (process/run wf {:x 5}))
+          (capture/with-signals (process/run wf {:x 5}))
           by-id (signals-by-id signals)]
       ;; linear_math is a 2-step ExpressionTool workflow (x -> +1 -> *2 = 11).
       (is (= 11 (:result (:boundOutputs value))))

@@ -345,7 +345,7 @@ if (D.tasks.length) {
 
 // --- about
 const quote = a => /^[\w@%+=:,.\/-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'";
-const about = [["Command", D.command && el("code", null, "cwl-runner " + D.command.map(quote).join(" "))], ["Started in", D.cwd && el("code", null, D.cwd)], ["Workflow file", D.document && el("code", null, D.document)], ["Work directory", D.workdir && el("code", null, D.workdir)],
+const about = [["Command", D.command && el("code", null, "fleur run " + D.command.map(quote).join(" "))], ["Started in", D.cwd && el("code", null, D.cwd)], ["Workflow file", D.document && el("code", null, D.document)], ["Work directory", D.workdir && el("code", null, D.workdir)],
   ["Tasks ran on", {local: "this machine", slurm: "SLURM"}[D.executor] || D.executor], ["Containers", D.engine], ["Profiles", D.profiles && D.profiles.join(", ")], ["Run id", D.id && el("code", null, D.id)]].filter(r => r[1]);
 main.append(el("section", {class: "card"}, el("h2", null, "About this run"), el("dl", {class: "about", style: "margin-top:10px"}, about.map(([k, v]) => [el("dt", null, k), el("dd", null, v)]))));
 if (D.outputs) main.append(el("section", {class: "card long"}, el("h2", null, "Outputs"), el("p", {class: "sub"}, D["n-outputs"] > D.outputs.length ? `The first ${D.outputs.length} of ${plural(D["n-outputs"], "file")}` : plural(D["n-outputs"], "file")),

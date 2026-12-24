@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # Build the release archives: dist/fleur-linux-{amd64,arm64}.tar.gz and
-# dist/SHA256SUMS. Each holds the runner (bin/cwl-runner, lib/cwl-runner.jar),
-# the terminal view (bin/fleur-tui) and the demo workflow. Needs the Clojure
+# dist/SHA256SUMS. Each holds bin/fleur, the runner (bin/cwl-runner,
+# lib/cwl-runner.jar), the terminal view (bin/fleur-tui) and the demo workflow. Needs the Clojure
 # CLI and Go. The version comes from resources/fleur/version.txt.
 #
 #   scripts/package.sh            # both platforms
@@ -18,7 +18,7 @@ rm -rf dist
 mkdir -p dist
 common="dist/.common/fleur-$version"
 mkdir -p "$common"/{bin,lib,licenses/go,workflows}
-cp bin/cwl-runner "$common/bin/"
+cp bin/fleur bin/cwl-runner "$common/bin/"
 cp "target/cwl-runner-$version-standalone.jar" "$common/lib/cwl-runner.jar"
 cp LICENSE "$common/"
 cp -R third-party "$common/"
@@ -47,12 +47,13 @@ chmod -R u+w "$common/licenses"
 cat > "$common/README.txt" <<EOF
 Fleur $version, a Common Workflow Language runner
 
-  bin/cwl-runner   runs workflows (needs Java 21 or newer)
-  bin/fleur-tui    shows runs in the terminal
+  bin/fleur        runs, watches and reports on workflows (needs Java 21 or newer)
+  bin/cwl-runner   \`fleur run\` under the name other CWL tools expect
+  bin/fleur-tui    \`fleur watch\`
 
 Try it from this directory:
 
-  bin/cwl-runner workflows/demo/demo.cwl --n 8 --min-secs 1 --max-secs 5
+  bin/fleur run workflows/demo/demo.cwl --n 8 --min-secs 1 --max-secs 5
 
 Documentation: https://dfornika.github.io/fleur/
 Licence: MIT (LICENSE). Bundled code: third-party/ and licenses/.

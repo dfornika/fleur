@@ -1,6 +1,6 @@
 # Watching a run
 
-`cwl-runner` shows a live summary while it runs. For more, open `fleur-tui`
+`fleur run` shows a live summary while it runs. For more, open `fleur watch`
 beside it: every step and task, their logs and files, and buttons to filter,
 cancel and rerun. It works on finished runs too.
 
@@ -13,10 +13,9 @@ It comes with [Fleur](install.md). Start a run in one terminal, and in another,
 from the same directory:
 
 ```bash
-fleur-tui                        # the most recent run in ./work
-fleur-tui -w /scratch/ada/work   # in another work directory
-fleur-tui brave_curie            # one run, by name or id
-fleur-tui -l                     # list the runs
+fleur watch                        # the latest run in ./work
+fleur watch -w /scratch/ada/work   # in another work directory
+fleur watch brave_curie            # one run, by name or id
 ```
 
 Closing it with `q` doesn't affect the run.
@@ -62,12 +61,12 @@ Click to follow a link; `b` goes back.
 | `R` | the same, but run the selected task's step again regardless |
 
 Each asks you to confirm. A rerun keeps going if you close the terminal view.
-It uses the `cwl-runner` on your `PATH`, or the one in `FLEUR_CWL_RUNNER`.
 
 ## Looking at other runs
 
 `o` lists the runs in the work directory, newest first, with each rerun under
-the run it repeated. `enter` opens one.
+the run it repeated. `enter` opens one. `fleur runs` prints a list without
+opening the terminal view.
 
 ## Reading the numbers
 

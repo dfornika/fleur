@@ -1,14 +1,30 @@
 # Command line
 
+| command | |
+|---|---|
+| `fleur run WORKFLOW` | run a workflow |
+| `fleur watch [RUN]` | [watch a run](tui.md) in the terminal |
+| `fleur runs` | list the runs so far |
+| `fleur rerun [RUN]` | [run again](resume.md), reusing what hasn't changed |
+| `fleur report [RUN]` | write an [HTML report](report.md) of a run |
+| `fleur inputs WORKFLOW` | show a workflow's [inputs](inputs.md), or make a job file |
+| `fleur help COMMAND` | show a command's options |
+| `fleur version` | show the version |
+
+`RUN` is a run's name or id, or the start of its id. Without it, you get the
+latest run. Runs are kept in the [work directory](workdir.md): if you gave
+`fleur run` a `-w`, give the same one to the other commands.
+
+## `fleur run`
+
 ```text
-cwl-runner [options] <document.cwl> [<job.json|job.yml>] [--<input> value ...]
+fleur run [options] <document.cwl> [<job.json|job.yml>] [--<input> value ...]
 ```
 
 Fleur's options go before the document, and the workflow's own inputs after it.
-`cwl-runner <document.cwl> --help` lists those inputs. See
-[Giving a workflow its inputs](inputs.md).
+See [Giving a workflow its inputs](inputs.md).
 
-## Outputs
+### Outputs
 
 | option | |
 |---|---|
@@ -19,25 +35,17 @@ Without `--outputs`, the JSON goes to standard output when that is piped or
 redirected. In a terminal it goes to `outputs.json`, in `--outdir` or else the
 current directory.
 
-## Resuming
+### Resuming
 
 | option | |
 |---|---|
 | `--resume [RUN]` | reuse unchanged tasks of the last run, or of `RUN` (a name or id) |
-| `--rerun RUN` | repeat `RUN` (or `last`) with its own command line, resumed from it |
-| `--from STEP` | with `--resume` or `--rerun`, run `STEP` again even if unchanged (repeatable) |
+| `--from STEP` | with `--resume`, run `STEP` again even if unchanged (repeatable) |
 | `--cache MODE` | compare input files by path, size and time (`standard`) or by contents (`deep`) |
 
 See [Resume and rerun](resume.md).
 
-## Reports
-
-| option | |
-|---|---|
-| `--report FILE` | write an [HTML report](report.md) of the run to `FILE`, which must end in `.html` |
-| `--run RUN` | with `--report` and no document, report on this past run (default: the last one) |
-
-## Where and how tasks run
+### Where and how tasks run
 
 | option | |
 |---|---|
@@ -48,7 +56,7 @@ See [Resume and rerun](resume.md).
 | `--max-ram MIB` | memory to use at once on this machine, in MiB (default: all) |
 | `--max-retries N` | retry failed tasks up to `N` times |
 
-## Configuration
+### Configuration
 
 | option | |
 |---|---|
@@ -59,25 +67,24 @@ See [Resume and rerun](resume.md).
 
 See [Configuration](config.md).
 
-## Inputs
+### Inputs
 
 | option | |
 |---|---|
 | `--sheet FILE` | fill several array inputs from the columns of one samplesheet |
 | `--map COL=INPUT,...` | with `--sheet`, which column fills which input |
-| `--make-template` | print a job file to fill in, and exit |
-| `--make-samplesheet INPUT` | print the header of a samplesheet for `INPUT`, and exit |
 
-## What you see
+### What you see
 
 | option | |
 |---|---|
 | `--progress`, `--no-progress` | turn the live view on or off (default: on in a terminal) |
 | `-v`, `--verbose` | also print commands and task details |
 | `-q`, `--quiet` | print only warnings and errors |
+| `--report FILE` | write an [HTML report](report.md) to `FILE` when the run ends |
 | `--log-file PATH` | write a detailed log to `PATH` |
 
-## Other
+### Other
 
 | option | |
 |---|---|
@@ -85,6 +92,37 @@ See [Configuration](config.md).
 | `--no-control-socket` | don't let the terminal view connect to this run |
 | `-h`, `--help` | show the options, or a document's inputs |
 | `-V`, `--version` | show the version |
+
+## `fleur rerun`
+
+| option | |
+|---|---|
+| `--from STEP` | run `STEP` again even if unchanged (repeatable) |
+| `--report FILE` | write a report when it ends |
+| `-w`, `--workdir DIR` | the work directory |
+
+It also takes the options of `fleur run`, but the run's own ones win.
+
+## `fleur report`
+
+| option | |
+|---|---|
+| `-o`, `--output FILE` | the file to write, ending in `.html` (default: named after the run) |
+| `-w`, `--workdir DIR` | the work directory |
+
+## `fleur inputs`
+
+| option | |
+|---|---|
+| `--template` | print a job file to fill in |
+| `--samplesheet INPUT` | print the header of a samplesheet for `INPUT` |
+
+## `cwl-runner`
+
+`cwl-runner` is `fleur run` under the name that other CWL tools expect. It
+takes the same options, and has some for what `fleur` does with subcommands:
+`--rerun RUN`, `--report FILE --run RUN`, `--make-template` and
+`--make-samplesheet INPUT`.
 
 ## Exit status
 
