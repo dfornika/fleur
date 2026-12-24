@@ -276,8 +276,6 @@ func (m Model) overview(t *state.Task, width int) (out []string, links map[int]s
 	return out, links
 }
 
-var linkSty = lipgloss.NewStyle().Foreground(lipgloss.Color("4")).Underline(true)
-
 // jumpTo selects the task in work dir `wd` (from a link), remembering the
 // current selection for back: its group unfolds, and a filter or search
 // that would hide it is cleared.

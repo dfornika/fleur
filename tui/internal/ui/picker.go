@@ -173,14 +173,14 @@ func (m Model) pickerWindow(rows int) (start, end int) {
 }
 
 // pickerRows is how many runs fit on screen.
-func (m Model) pickerRows() int { return max(3, max(16, m.height)-headerH-1-2-2) }
+func (m Model) pickerRows() int { return max(3, max(16, m.height)-headerH-1-2-1) }
 
 // pickerView is the picker pane: a title, column heads and the runs.
 func (m Model) pickerView(inner int) string {
 	rows := m.pickerRows()
 	start, end := m.pickerWindow(rows)
 	lines := m.pickerLines(inner)
-	title := bold.Render("Runs") + dim.Render("  in "+m.workdir())
+	title := head.Render("Runs") + dim.Render("  in "+m.workdir())
 	if len(m.runs) > rows {
 		title += dim.Render(fmt.Sprintf("  ·  %d–%d of %d", start+1, end, len(m.runs)))
 	}
@@ -195,7 +195,7 @@ func (m Model) pickerView(inner int) string {
 	if len(m.runs) == 0 {
 		out = append(out, dim.Render("no runs"))
 	}
-	return fit(strings.Join(out, "\n"), 2+rows, inner)
+	return strings.Join(out, "\n")
 }
 
 // pickerKey handles a key while the picker is shown.
@@ -236,7 +236,7 @@ func (m Model) pickRun() (Model, tea.Cmd) {
 // pickerClick selects (and opens) the run clicked at line y.
 func (m Model) pickerClick(y int) (Model, tea.Cmd) {
 	start, end := m.pickerWindow(m.pickerRows())
-	if i := start + y - headerH - 1 - 2; i >= start && i < end {
+	if i := start + y - headerH - 2; i >= start && i < end {
 		m.pick = i
 		return m.pickRun()
 	}

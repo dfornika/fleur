@@ -56,6 +56,7 @@ type Task struct {
 	Attempt                               int
 	Exit                                  *int
 	Start, End                            int64
+	Running                               int64 // when it left the queue, if known
 	Usage                                 *Usage
 	Resources                             *Resources
 	Inputs, Outputs                       []File
@@ -279,7 +280,7 @@ func (s *State) Apply(ev fleur.Event) {
 		t.JobID, t.Status = str(d, "job-id"), "queued"
 	case "task-running": // the local executor admitted it
 		t := s.task(str(d, "workdir"))
-		t.Status = "running"
+		t.Status, t.Running = "running", ev.T
 		if s.Run.Status == "failed" || s.Run.Status == "cancelled" {
 			t.Status = "cancelled" // admitted just as the run failed
 		}
@@ -288,6 +289,9 @@ func (s *State) Apply(ev fleur.Event) {
 		switch str(d, "state") {
 		case "running":
 			t.Status = "running"
+			if t.Running == 0 {
+				t.Running = ev.T
+			}
 		case "pending":
 			t.Status = "queued"
 		}

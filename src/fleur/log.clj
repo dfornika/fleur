@@ -155,6 +155,54 @@
                     :skipped (get by :skipped 0) :cancelled (get by :cancelled 0)}
              tag (assoc :tag tag))))))))
 
+(defn step-etas
+  "How long each unfinished step still needs at `now`, by group key (ms): its
+   tasks left at the mean duration of those that ran, spread over as many as
+   are running now. A step is estimated once two of its tasks have run and
+   while any is running; cached tasks say nothing about speed. (The TUI's
+   `state.Etas` is the same estimate.)"
+  [state now]
+  (let [steps (group-by #(group-key (:path %)) (vals (:steps state)))]
+    (into {}
+          (for [[k ts] (group-by #(group-key (:path %)) (vals (:tasks state)))
+                :let [rs (get steps k)
+                      began #(or (:running-at %) (:start %))
+                      ran (keep (fn [t]
+                                  (when (= :succeeded (:status t))
+                                    (if-let [w (get-in t [:usage :wall-secs])]
+                                      (* 1000.0 w)
+                                      (when (and (:end t) (began t)) (- (:end t) (began t))))))
+                                ts)
+                      ran (filter pos? ran)
+                      running (filter #(= :running (:status %)) ts)
+                      n-run (count running)]
+                :when (and (seq rs) (>= (count ran) 2) (pos? n-run))
+                :let [mean (/ (reduce + 0.0 ran) (count ran))
+                      ended (count (filter #(#{:succeeded :cached :failed :cancelled} (:status %)) ts))
+                      total (max (count rs)
+                                 (reduce + (keep #(get-in state [:steps % :scatter :n])
+                                                 (distinct (keep #(parent-key (:path %)) rs)))))
+                      ;; tasks per run started so far (none for a skipped
+                      ;; one), over all the runs to come
+                      started (reduce + (for [r rs :when (not= :skipped (:status r))]
+                                          (max 1 (or (get-in r [:scatter :n]) 0))))
+                      expected (/ (* 1.0 started total) (count rs))
+                      waiting (max 0.0 (- expected ended n-run))
+                      partial (reduce + (map #(max 0.0 (- mean (- now (began %)))) running))]]
+            [k (long (/ (+ (* waiting mean) partial) n-run))]))))
+
+(defn- fmt-eta
+  "An estimate rounded to what it is worth: `~35s left`, `~4m left`,
+   `~1h10m left`."
+  [ms]
+  (let [up (fn [n d] (quot (+ n (dec d)) d))
+        s (up (long ms) 1000)]
+    (str "~" (cond (< s 60) (str (max 5 (* 5 (up s 5))) "s")
+                   (< s 3600) (str (up s 60) "m")
+                   :else (let [m (* 10 (up (quot s 60) 10))]
+                           (format "%dh%02dm" (quot m 60) (mod m 60))))
+         " left")))
+
 (defn- fmt-span
   "A duration like the TUI's: `820ms`, `12.4s`, `3m05s`, `1h02m`."
   [ms]
@@ -169,19 +217,71 @@
   {:running "●" :waiting "◌" :done "✓" :skipped "–" :failed "✗" :cancelled "⊘"})
 
 (def ^:private colors   ; ANSI SGR, as the TUI
-  {:running "33" :waiting "34" :done "32" :skipped "90" :failed "31" :cancelled "90"})
+  {:running "33" :waiting "34" :done "32" :skipped "90" :failed "31" :cancelled "90"
+   :muted "90" :accent "1;33"})
 
-(defn- paint [color? code s]
-  (if (and color? code) (str "\u001b[" code "m" s "\u001b[0m") s))
+(def ^:private colors-256   ; the TUI theme's, legible on dark and light
+  {:running "38;5;178" :waiting "38;5;74" :done "38;5;71" :skipped "38;5;245"
+   :failed "38;5;167" :cancelled "38;5;245" :muted "38;5;245" :accent "1;38;5;178"})
 
-(defn- pad-r [s w] (str s (apply str (repeat (- w (count s)) \space))))
-(defn- pad-l [s w] (str (apply str (repeat (- w (count s)) \space)) s))
+(defn- paint
+  "`s` in the colour of `k` (a status, :muted or :accent). `color?` is false,
+   true (16 colours) or :256."
+  [color? k s]
+  (let [code (when color? (get (if (= :256 color?) colors-256 colors) k))]
+    (if (and code (not (str/blank? s))) (str "\u001b[" code "m" s "\u001b[0m") s)))
 
 (defn- clip
   "Cut a plain line to `w` columns (so it never wraps, which would break
    redrawing the block in place)."
   [s w]
   (if (> (count s) w) (str (subs s 0 (max 0 (dec w))) "…") s))
+
+(defn- ansi-clip
+  "`clip` for a line that may hold colour codes (which take no room)."
+  [s w]
+  (let [plain (str/replace s #"\u001b\[[0-9;]*m" "")]
+    (if (<= (count plain) w)
+      s
+      (loop [[tok & more] (re-seq #"(?s)\u001b\[[0-9;]*m|." s), n 0, out ""]
+        (cond (nil? tok) out
+              (str/starts-with? tok "\u001b") (recur more n (str out tok))
+              (< n (dec w)) (recur more (inc n) (str out tok))
+              :else (str out (when (not= plain s) "\u001b[0m") "…"))))))
+
+(defn- paint-line
+  "Join `parts` (`[text colour-key]`), cut to `w` columns, painted."
+  [color? w parts]
+  (let [full (str/trimr (apply str (map first parts)))
+        plain (clip full w)
+        text (fn [from to] (subs plain (min from (count plain)) (min to (count plain))))]
+    (loop [[[s k] & more] parts, at 0, out ""]
+      (if (nil? s)
+        out
+        (let [to (+ at (count s))]
+          (recur more to (str out (paint color? k (text at to)))))))))
+
+(def ^:private bar-width 12)
+
+(defn- bar-parts
+  "A progress bar's parts for row `r`: `━` by status (done, skipped, failed,
+   cancelled, running), then the `─` track. It is only full once every run has
+   ended, and a failure always shows."
+  [{:keys [done total running failed skipped cancelled]}]
+  (let [n #(or % 0)
+        ok (max 0 (- done (n failed) (n skipped) (n cancelled)))]
+    (loop [[[k c] & more] [[:done ok] [:skipped (n skipped)] [:failed (n failed)]
+                           [:cancelled (n cancelled)] [:running (n running)]]
+           cum 0, at 0, out []]
+      (if (nil? k)
+        (conj out [(apply str (repeat (- bar-width at) "─")) :muted])
+        (let [cum (+ cum c)
+              end (min bar-width (quot (* cum bar-width) (max 1 total)))
+              end (if (and (= k :failed) (pos? c)) (min bar-width (max end (inc at))) (max end at))]
+          (recur more cum end (conj out [(apply str (repeat (- end at) "━")) k])))))))
+
+(defn- pad-r [s w] (str s (apply str (repeat (- w (count s)) \space))))
+(defn- pad-l [s w] (str (apply str (repeat (- w (count s)) \space)) s))
 
 (def ^:private count-slots [:running :waiting :failed :skipped :cancelled])
 (def ^:private lead-slots  [:running :waiting])            ; before the tag
@@ -190,10 +290,10 @@
 (defn render-live
   "Render the live block for run state `state` at `now` (epoch millis): a
    header line, then one row per step (`step-rows`) in aligned columns
-   (`● per_sample/qc   31/40   2m05s   8 running   23 waiting   sample042`).
+   (`● per_sample/qc  ━━━━━━━━━───  31/40  2m05s  ~40s left   8 running ...`).
    Options: `:cols`/`:lines` the terminal size (rows beyond it collapse:
    finished steps into one line, then a `… n more` line; lines are cut to the
-   width), `:color?` ANSI colours, `:final?` the run has ended (no spinner),
+   width), `:color?` ANSI colours (true, or :256), `:final?` the run has ended (no spinner),
    `:widths` an atom of column widths that only grow, kept across the
    redraws of one run so columns don't jump as counts come and go.
    Returns a string with no trailing newline, or nil before the run starts."
@@ -211,6 +311,16 @@
            steps-total (reduce + (vals (into {} (for [[_ w] (:workflows state)]
                                                   [(group-key (:path w)) (or (:n-steps w) 0)]))))
            steps-done (count (filter #(#{:done :skipped} (:status %)) rows))
+           etas (if final? {} (step-etas state now))
+           more-to-come? (< (count rows) steps-total)
+           ;; a step in progress has no estimate (not counting those that run
+           ;; a sub-workflow, whose steps are rows of their own): the others'
+           ;; would be far too low for the run
+           unknown? (some (fn [{:keys [key status]}]
+                            (and (#{:running :waiting} status)
+                                 (not (etas key))
+                                 (not-any? #(str/starts-with? (:key %) (str key "/")) rows)))
+                          rows)
            st (frequencies (map :status (vals (:tasks state))))
            jobs (frequencies (keep :queue (vals (:tasks state))))
            run-status (get-in state [:run :status])
@@ -218,9 +328,9 @@
                  " · "
                  (cond-> [(str (if final?
                                  (let [k (case run-status :failed :failed :cancelled :cancelled :done)]
-                                   (paint color? (colors k) (icons k)))
-                                 frame)
-                               " " (or (get-in state [:run :name]) "run"))]
+                                   (paint color? k (icons k)))
+                                 (paint color? :accent frame))
+                               " " (paint color? :accent (or (get-in state [:run :name]) "run")))]
                    (pos? (or steps-total 0)) (conj (str "steps " (or steps-done 0) "/" steps-total))
                    true (conj (str/join ", " (cond-> []
                                                (pos? (get st :running 0)) (conj (str (get st :running) " running"))
@@ -231,7 +341,12 @@
                                                (pos? (or retries 0)) (conj (str retries " retried"))
                                                (pos? (or tasks-failed 0)) (conj (str tasks-failed " failed")))))
                    (seq jobs) (conj (str "jobs " (get jobs :pending 0) " pending, " (get jobs :running 0) " running"))
-                   true (conj (fmt-span elapsed))))
+                   true (conj (fmt-span elapsed))
+                   ;; at least the slowest step's estimate; `+`: other steps
+                   ;; are still to start
+                   (and (seq etas) (not unknown?))
+                   (conj (str/replace (fmt-eta (reduce max (vals etas)))
+                                                 " left" (if more-to-come? "+ left" " left")))))
            ;; too many rows for the terminal: finished steps collapse into one
            ;; line, then the rest is cut with a "… n more" line
            room (max 1 (- lines 2))
@@ -250,6 +365,9 @@
            prog #(when (:total %) (str (:done %) "/" (:total %)))
            ;; a step cut off by the run's end stops at it
            span #(when (:start %) (fmt-span (- (or (:end %) (when final? run-end) now) (:start %))))
+           eta #(some-> (etas (:key %)) fmt-eta)
+           scattered? (boolean (some #(> (or (:total %) 0) 1) steps-only))
+           bars? (and scattered? (>= cols 100))
            cnt (fn [r k] (let [n (get r k 0)] (when (pos? n) (str n " " (name k)))))
            ;; the running/waiting columns are reserved up front, wide enough
            ;; for the largest step's task count, as is the progress column
@@ -265,47 +383,49 @@
                   :prog (reduce max (if (some :total steps-only) (inc (* 2 digits)) 0)
                                 (map (comp count str prog) steps-only))
                   :span (reduce max 0 (map (comp count str span) steps-only))
+                  ;; reserved while the run goes on, so nothing moves when an
+                  ;; estimate appears
+                  :eta (if (and bars? (not final?)) (count "~1h10m left") 0)
                   :tag (reduce max 0 (map (comp count str :tag) steps-only))
                   :slots (into {} (for [k count-slots]
                                     [k (reduce max (reserve k)
                                                (map #(count (or (cnt % k) "")) steps-only))]))}
            ;; across redraws a column never narrows
-           {key-w :key prog-w :prog span-w :span tag-w :tag slot-w :slots}
+           {key-w :key prog-w :prog span-w :span eta-w :eta tag-w :tag slot-w :slots}
            (if widths
              (swap! widths #(merge-with (fn m [a b] (if (map? a) (merge-with m a b) (max a b)))
                                         % fresh))
              fresh)
+           eta-w (if final? 0 (or eta-w 0))
+           ;; a row's parts, `[text colour-key]`. Every column keeps its width
+           ;; even when empty, so the tags line up; the rare failed/skipped/
+           ;; cancelled counts come after the tag, so their first appearance
+           ;; doesn't move it
            row (fn [r]
                  (cond
-                   (:summary r) [(str "  " (icons :done) " " (:summary r)) :done]
-                   (:more r) [(str "    " (:more r)) nil]
+                   (:summary r) [["  "] [(icons :done) :done] [(str " " (:summary r))]]
+                   (:more r) [[(str "    " (:more r)) :muted]]
                    :else
-                   (let [slots (fn [ks] (let [ks (filter #(pos? (slot-w %)) ks)]
-                                          (when (seq ks)
-                                            (str "   " (str/join "  " (for [k ks]
-                                                                         (pad-r (or (cnt r k) "") (slot-w k))))))))]
-                     ;; every column keeps its width even when empty, so the
-                     ;; tags line up; the rare failed/skipped/cancelled counts
-                     ;; come after the tag, so their first appearance doesn't
-                     ;; move it
-                     [(str/trimr
-                       (str "  " (icons (:status r)) " " (pad-r (:key r) key-w)
-                            (when (pos? prog-w) (str "  " (pad-l (or (prog r) "") prog-w)))
-                            "  " (pad-l (or (span r) "") span-w)
-                            (slots lead-slots)
-                            (when (pos? tag-w) (str "   " (pad-r (or (:tag r) "") tag-w)))
-                            (slots trail-slots)))
-                      (:status r)])))
+                   (let [slots (fn [ks]
+                                 (map-indexed (fn [i k] [(str (if (zero? i) "   " "  ")
+                                                              (pad-r (or (cnt r k) "") (slot-w k)))
+                                                         k])
+                                              (filter #(pos? (slot-w %)) ks)))]
+                     (concat
+                      [["  "] [(icons (:status r)) (:status r)] [(str " " (pad-r (:key r) key-w))]]
+                      (when bars?
+                        (cons ["  "] (if (> (or (:total r) 0) 1)
+                                       (bar-parts r)
+                                       [[(pad-r "" bar-width)]])))
+                      (when (pos? prog-w) [[(str "  " (pad-l (or (prog r) "") prog-w))]])
+                      [[(str "  " (pad-l (or (span r) "") span-w)) :muted]]
+                      (when (pos? eta-w) [[(str "  " (pad-r (or (eta r) "") eta-w)) :muted]])
+                      (slots lead-slots)
+                      (when (pos? tag-w) [[(str "   " (pad-r (or (:tag r) "") tag-w))]])
+                      (slots trail-slots)))))
            w (max 20 (dec cols))]
-       (str/join "\n"
-                 (cons (clip head w)
-                       (for [r rows
-                             :let [[line status] (row r)
-                                   line (clip line w)]]
-                         ;; colour the icon (the third character)
-                         (if (and color? status (> (count line) 3))
-                           (str (subs line 0 2) (paint color? (colors status) (subs line 2 3)) (subs line 3))
-                           line))))))))
+       (str/join "\n" (cons (ansi-clip head w)
+                            (map #(paint-line color? w (row %)) rows)))))))
 
 (defn- erase-lines
   "Escape sequence erasing a live block of `n` lines, with the cursor on its

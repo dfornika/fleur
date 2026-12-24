@@ -207,13 +207,15 @@
       (upsert-task state (:workdir d)
                    {:status (if (#{:failed :cancelled} (get-in state [:run :status]))
                               :cancelled
-                              :running)})
+                              :running)
+                    :running-at t})
 
       "task-state"
       (let [q (kw (:state d))]
         (upsert-task state (:workdir d)
                      (cond-> {:queue q}
-                       (= q :running) (assoc :status :running)
+                       (= q :running) (assoc :status :running
+                                             :running-at (or (get-in state [:tasks (:workdir d) :running-at]) t))
                        (= q :pending) (assoc :status :queued))))
 
       "task-done"
