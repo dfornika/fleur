@@ -62,7 +62,7 @@ func main() {
 		}
 		model = ui.New(run, nil, state.Fold(evs))
 	}
-	if _, err := tea.NewProgram(model).Run(); err != nil {
+	if _, err := tea.NewProgram(model, programOptions(os.Environ())...).Run(); err != nil {
 		fail(err)
 	}
 }

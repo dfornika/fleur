@@ -134,8 +134,13 @@ not know are ignored, so new server events never break it.
 
 The theme follows the terminal: light or dark by its background colour, and
 full colour, 256 colours or fewer by what it supports. In `tmux`, add
-`set -ga terminal-features ',*:RGB'` to `~/.tmux.conf` if your terminal does
+`set -ga terminal-features ',*:RGB'` (before tmux 3.2:
+`set -ga terminal-overrides ',*:Tc'`) to `~/.tmux.conf` if your terminal does
 true colour. `NO_COLOR` turns colours off.
+
+Inside `tmux` or `screen` the TUI sends only basic cursor commands
+(`term.go`), as old versions (tmux 2.7 on RHEL 8) ignore some newer ones and
+misplace text.
 
 `~4m left` on a step is its tasks left at the mean duration of those that
 ran (cached ones don't count), spread over as many as are running now. The
