@@ -9,8 +9,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/dfornika/fleur/tui/internal/fleur"
-	"github.com/dfornika/fleur/tui/internal/state"
+	"github.com/fleur-cwl/fleur/tui/internal/fleur"
+	"github.com/fleur-cwl/fleur/tui/internal/state"
 )
 
 // The run picker (`o`): the work directory's runs, newest first, each

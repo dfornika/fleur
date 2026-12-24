@@ -23,9 +23,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/term"
 
-	"github.com/dfornika/fleur/tui/internal/fleur"
-	"github.com/dfornika/fleur/tui/internal/state"
-	"github.com/dfornika/fleur/tui/internal/ui"
+	"github.com/fleur-cwl/fleur/tui/internal/fleur"
+	"github.com/fleur-cwl/fleur/tui/internal/state"
+	"github.com/fleur-cwl/fleur/tui/internal/ui"
 )
 
 // version is set when a release is built (scripts/package.sh).

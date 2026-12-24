@@ -3,9 +3,9 @@
 #   uv run --no-project --with-requirements requirements-docs.txt zensical serve
 site_name: Fleur
 site_description: A Common Workflow Language runner for laptops and SLURM clusters
-site_url: https://dfornika.github.io/fleur/
-repo_url: https://github.com/dfornika/fleur
-repo_name: dfornika/fleur
+site_url: https://fleur-cwl.github.io/fleur/
+repo_url: https://github.com/fleur-cwl/fleur
+repo_name: fleur-cwl/fleur
 edit_uri: edit/main/docs/
 
 theme:

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dfornika/fleur/tui/internal/fleur"
+	"github.com/fleur-cwl/fleur/tui/internal/fleur"
 )
 
 // testdata/read-qc.events.jsonl is a real recorded run of

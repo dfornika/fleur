@@ -1,4 +1,4 @@
-module github.com/dfornika/fleur/tui
+module github.com/fleur-cwl/fleur/tui
 
 go 1.27.4
 

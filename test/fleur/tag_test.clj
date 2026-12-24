@@ -13,7 +13,7 @@
 (defn- temp-dir []
   (str (java.nio.file.Files/createTempDirectory "fleur-tag" (make-array java.nio.file.attribute.FileAttribute 0))))
 
-(def ^:private ns-decl "$namespaces: {fleur: https://github.com/dfornika/fleur#}\n")
+(def ^:private ns-decl "$namespaces: {fleur: https://github.com/fleur-cwl/fleur#}\n")
 
 (defn- workflow [step-tag]
   (str "cwlVersion: v1.2
@@ -99,6 +99,15 @@ outputs:
       (let [h (api/run! doc inputs {:workdir (str dir "/work2") :config-files [(str cfg)]})]
         (api/result h)
         (is (= "cfg-x" (:tag (api/task h "solo"))))))))
+
+(deftest the-earlier-namespace-uri-still-works
+  (let [dir (temp-dir)
+        doc (setup dir "$(inputs.sample.id)")]
+    (doseq [f ["wf.cwl" "hello.cwl"] :let [f (io/file dir f)]]
+      (spit f (str/replace (slurp f) "github.com/fleur-cwl/fleur#" "github.com/dfornika/fleur#")))
+    (let [h (api/run! doc inputs {:workdir (str dir "/work")})]
+      (api/result h)
+      (is (= [["per/0/say" "sampleA"] ["per/1/say" "sampleB"] ["solo" "n9"]] (tags h))))))
 
 (deftest tags-are-not-part-of-the-cache-key
   (let [dir (temp-dir)

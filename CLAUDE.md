@@ -541,7 +541,7 @@ regressions) against the committed baseline `conformance/passing.txt`. See
 `docs/ROADMAP.md` for the plan, scoreboard and working rules.
 
 ### Cockpit TUI (`tui/`)
-A separate Go module (`github.com/dfornika/fleur/tui`, Go 1.27, Bubble Tea
+A separate Go module (`github.com/fleur-cwl/fleur/tui`, Go 1.27, Bubble Tea
 v2 / Lip Gloss v2 from `charm.land/...`): `internal/fleur` (run discovery
 from `.fleur/runs/*/events.jsonl` + `control.json`, socket client with an
 unbounded event queue), `internal/state` (a Go mirror of the parts of

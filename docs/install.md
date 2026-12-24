@@ -17,7 +17,7 @@ that aren't released yet.
 
     ```bash
     mkdir -p ~/.local/share/fleur ~/.local/bin
-    curl -fL https://github.com/dfornika/fleur/releases/latest/download/fleur-linux-amd64.tar.gz |
+    curl -fL https://github.com/fleur-cwl/fleur/releases/latest/download/fleur-linux-amd64.tar.gz |
       tar -xz -C ~/.local/share/fleur --strip-components=1
     ln -sf ~/.local/share/fleur/bin/* ~/.local/bin/
     ```
@@ -26,7 +26,7 @@ that aren't released yet.
 
     ```bash
     mkdir -p ~/.local/share/fleur ~/.local/bin
-    curl -fL https://github.com/dfornika/fleur/releases/latest/download/fleur-linux-arm64.tar.gz |
+    curl -fL https://github.com/fleur-cwl/fleur/releases/latest/download/fleur-linux-arm64.tar.gz |
       tar -xz -C ~/.local/share/fleur --strip-components=1
     ln -sf ~/.local/share/fleur/bin/* ~/.local/bin/
     ```
@@ -65,7 +65,7 @@ It can be read-only.
 
 ### Older versions
 
-The [releases page](https://github.com/dfornika/fleur/releases) has every
+The [releases page](https://github.com/fleur-cwl/fleur/releases) has every
 version, with checksums in `SHA256SUMS`.
 
 ## Check that it works
@@ -92,7 +92,7 @@ You also need the [Clojure CLI](https://clojure.org/guides/install_clojure),
 and [Go](https://go.dev/dl/) 1.27 or newer for the terminal view.
 
 ```bash
-git clone https://github.com/dfornika/fleur.git
+git clone https://github.com/fleur-cwl/fleur.git
 cd fleur
 clojure -T:build uber
 (cd tui && go build -o ../target/fleur-tui .)

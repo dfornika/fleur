@@ -55,7 +55,7 @@ Try it from this directory:
 
   bin/fleur run workflows/demo/demo.cwl --n 8 --min-secs 1 --max-secs 5
 
-Documentation: https://dfornika.github.io/fleur/
+Documentation: https://fleur-cwl.github.io/fleur/
 Licence: MIT (LICENSE). Bundled code: third-party/ and licenses/.
 EOF
 

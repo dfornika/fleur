@@ -36,7 +36,7 @@ Usage: fleur <command> [...]
   version                       show the version
 
 RUN is a run's name or id; without it, the latest run.
-Documentation: https://dfornika.github.io/fleur/
+Documentation: https://fleur-cwl.github.io/fleur/
 EOF
 }
 

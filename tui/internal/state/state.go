@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dfornika/fleur/tui/internal/fleur"
+	"github.com/fleur-cwl/fleur/tui/internal/fleur"
 )
 
 // Run is the run-level summary.

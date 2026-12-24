@@ -22,7 +22,7 @@ doc: |
   inputs/outputs, and tool reuse across workflows (`../variant-calling/`).
 
 $namespaces:
-  fleur: https://github.com/dfornika/fleur#
+  fleur: https://github.com/fleur-cwl/fleur#
 
 requirements:
   ScatterFeatureRequirement: {}

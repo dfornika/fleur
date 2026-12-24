@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/dfornika/fleur/tui/internal/fleur"
+	"github.com/fleur-cwl/fleur/tui/internal/fleur"
 )
 
 // etaEvents: a scatter of 10 over one tool; tasks 0-2 cached or done in
