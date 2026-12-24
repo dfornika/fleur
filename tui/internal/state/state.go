@@ -265,10 +265,7 @@ func (s *State) Apply(ev fleur.Event) {
 			tl, _ := num(r, "time-limit")
 			t.Resources.RAM, t.Resources.TimeLimit = int64(ram), int64(tl)
 		}
-		t.Inputs = files(d["inputs"])
-		for _, f := range t.Inputs {
-			s.consumers[f.Path] = append(s.consumers[f.Path], t.Workdir)
-		}
+		s.setInputs(t, d)
 	case "task-outputs":
 		t := s.task(str(d, "workdir"))
 		t.Outputs = files(d["outputs"])
@@ -328,6 +325,7 @@ func (s *State) Apply(ev fleur.Event) {
 		if tag := str(d, "tag"); tag != "" {
 			t.Tag = tag
 		}
+		s.setInputs(t, d)
 		s.Cached++
 	case "task-retry":
 		t := s.task(str(d, "workdir"))
@@ -353,6 +351,15 @@ func (s *State) Apply(ev fleur.Event) {
 			t.TimedOut = true
 		}
 		s.Failed++
+	}
+}
+
+// setInputs records the files task t reads, from its task-start or
+// task-cached event.
+func (s *State) setInputs(t *Task, d map[string]any) {
+	t.Inputs = files(d["inputs"])
+	for _, f := range t.Inputs {
+		s.consumers[f.Path] = append(s.consumers[f.Path], t.Workdir)
 	}
 }
 

@@ -95,7 +95,14 @@ is a list of map keys (strings) and vector indices (integers):
 ["tasks", "/w/ab/cd…", "files"]             a task's work-dir files
 ["tasks", "/w/ab/cd…", "files", "command.err"]   that file's contents (capped)
 ["tasks", "/w/ab/cd…", "inputs", 0]         the task that produced input 0
+["tasks", "/w/ab/cd…", "source"]            where it is defined in the CWL files
+["run", "outputs", "report"]                the task that made this output
+["run", "resumed-from"]                     the run this one resumed
 ```
+
+[Runs from the REPL](repl.md#the-state-and-navigating-it) lists every link.
+Data files (JSON, EDN, YAML, CWL, CSV, TSV) come back as data; use `read` for
+their text.
 
 Collections deeper than `depth` come back as `{"$coll": "map"|"vector",
 "count": n}`, so a client can load a big subtree one level at a time.

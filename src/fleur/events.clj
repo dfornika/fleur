@@ -236,6 +236,7 @@
           (upsert-task (:workdir d) (cond-> {:workdir (:workdir d) :path (path-vec (:path d)) :label (:step d)
                                              :cache-key (:cache-key d) :status :cached :start t :end t
                                              :resumed-from (:resumed-from d)}
+                                      (seq (:inputs d)) (assoc :inputs (vec (:inputs d)))
                                       (:tag d) (assoc :tag (:tag d))))
           (update-in [:counts :tasks-cached] inc))
 

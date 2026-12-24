@@ -104,6 +104,10 @@
             (is (contains? (:value files) :command.sh)))
           (is (str/includes? (:value (:result (call c events "nav" {:path ["tasks" dir "files" "command.sh"]})))
                              "sleep 3"))
+          (testing "nav: run history and data files"
+            (is (= "map" (get-in (call c events "nav" {:path ["run"]}) [:result :value :inputs :$coll])))
+            (is (= "sh" (get-in (call c events "nav" {:path ["tasks" dir "files" "task.edn" "argv" 0]})
+                                [:result :value]))))
           (testing "read: page/tail a work-dir file"
             (is (wait-for #(.exists (io/file dir ".command.err")) 5000))
             (let [{:keys [result]} (call c events "read" {:path (str dir "/.command.err") :offset -100})]
