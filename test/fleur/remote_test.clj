@@ -5,7 +5,7 @@
   (:require [clojure.test :refer [deftest testing is]]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [taoensso.telemere :as t]
+            [fleur.capture :as capture]
             [fleur.log :as log]
             [fleur.process :as process]
             [fleur.remote :as remote]
@@ -123,8 +123,8 @@ steps:
     (.stop ^HttpServer srv 0)
     (testing "with the server gone, a new run uses the earlier copy and warns"
       (let [{:keys [value signals]}
-            (t/with-signals (binding [remote/*get* (fn [_] (throw (java.net.ConnectException. "refused")))]
-                              (run! doc dir workdir)))]
+            (capture/with-signals (binding [remote/*get* (fn [_] (throw (java.net.ConnectException. "refused")))]
+                                    (run! doc dir workdir)))]
         (is (= "HELLO REMOTE\n" (out-text value)))
         (is (some #(and (= ::log/remote-warning (:id %))
                         (str/includes? (get-in % [:data :message]) "using the copy from an earlier run"))

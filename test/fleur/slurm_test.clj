@@ -9,12 +9,12 @@
             [fleur.events :as events]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [fleur.capture :as capture]
             [fleur.config :as config]
             [fleur.executor :as ex]
             [fleur.executor.slurm :as slurm]
             [fleur.process :as process]
-            [fleur.workdir :as wd]
-            [taoensso.telemere :as t])
+            [fleur.workdir :as wd])
   (:import [java.util.concurrent CancellationException TimeUnit]))
 
 (def ^:private shim-dir (.getAbsolutePath (io/file "test/resources/fake-slurm")))
@@ -319,7 +319,7 @@
                                  :exitcodeReadTimeout 3.0})
           state (atom (events/initial-state))
           {:keys [value signals]}
-          (t/with-signals
+          (capture/with-signals
             (process/run scatter-wf {:xs ["a" "b" "c"] :marker (str workdir "/marker")}
                          {:workdir workdir :config cfg :fleur.events/state state}))
           retry (first (filter #(= :fleur.log/task-retry (:id %)) signals))

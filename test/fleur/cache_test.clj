@@ -4,8 +4,8 @@
   (:require [clojure.test :refer [deftest testing is]]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [taoensso.telemere :as t]
             [fleur.cache :as cache]
+            [fleur.capture :as capture]
             [fleur.history :as hist]
             [fleur.log :as log]
             [fleur.main :as main]
@@ -139,7 +139,7 @@
         (is (= {:executed 2 :cached 1} (tasks w)))
         (is (= "one\nTWO" (out r)))))
     (testing "the cache hit is logged distinctly"
-      (let [{:keys [signals]} (t/with-signals
+      (let [{:keys [signals]} (capture/with-signals
                                 (run three-step-workflow {:x "one" :y "TWO"} {:workdir w :resume true}))
             cached (filter #(= ::log/task-cached (:id %)) signals)
             summary (first (filter #(= ::log/run-summary (:id %)) signals))]
