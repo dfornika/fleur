@@ -47,3 +47,8 @@ scripts/conformance.sh           # the CWL conformance suite (needs cwltest)
 
 [`CLAUDE.md`](CLAUDE.md) describes the architecture, and
 [`docs/ROADMAP.md`](docs/ROADMAP.md) the plan.
+
+## Licence
+
+[MIT](LICENSE). A few parts are ported from other CWL projects under the Apache
+License 2.0: see [`third-party/`](third-party/README.md).
