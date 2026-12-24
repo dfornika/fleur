@@ -28,12 +28,16 @@ import (
 var palette = []string{"#1d1f21", "#cc6666", "#7fb069", "#e6b450", "#6699cc", "#b294bb", "#5fb3b3", "#c5c8c6",
 	"#707880", "#ff7b72", "#98c379", "#f0c674", "#81a2be", "#c397d8", "#8abeb7", "#ffffff"}
 
+// the terminal's own colours
+var defaultFg, defaultBg = "#c5c8c6", "#1d1f21"
+
 var sgr = regexp.MustCompile(`\x1b\[([0-9;:]*)m|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07`)
 
 // toHTML converts SGR-coloured text to HTML spans.
 func toHTML(s string) string {
 	var b strings.Builder
-	fg, bold, faint, rev, under := -1, false, false, false, false
+	fg, bgc := "", "" // CSS colours, "" = the default
+	bold, faint, rev, under := false, false, false, false
 	open := false
 	last := 0
 	flush := func(text string) {
@@ -44,15 +48,12 @@ func toHTML(s string) string {
 			b.WriteString("</span>")
 			open = false
 		}
-		color, bg := "#c5c8c6", ""
-		if fg >= 0 {
-			color = palette[fg]
+		color, bg := defaultFg, bgc
+		if fg != "" {
+			color = fg
 		}
 		if rev {
-			color, bg = "#1d1f21", "#c5c8c6"
-			if fg >= 0 {
-				bg = palette[fg]
-			}
+			color, bg = defaultBg, color
 		}
 		style := "color:" + color
 		if bg != "" {
@@ -85,7 +86,7 @@ func toHTML(s string) string {
 			n, _ := strconv.Atoi(params[i])
 			switch {
 			case n == 0:
-				fg, bold, faint, rev, under = -1, false, false, false, false
+				fg, bgc, bold, faint, rev, under = "", "", false, false, false, false
 			case n == 1:
 				bold = true
 			case n == 2:
@@ -101,15 +102,27 @@ func toHTML(s string) string {
 			case n == 27:
 				rev = false
 			case n >= 30 && n <= 37:
-				fg = n - 30
+				fg = palette[n-30]
 			case n == 39:
-				fg = -1
+				fg = ""
 			case n >= 90 && n <= 97:
-				fg = n - 90 + 8
+				fg = palette[n-90+8]
+			case n == 49:
+				bgc = ""
+			case (n == 38 || n == 48) && i+4 < len(params) && params[i+1] == "2":
+				r, _ := strconv.Atoi(params[i+2])
+				g, _ := strconv.Atoi(params[i+3])
+				b, _ := strconv.Atoi(params[i+4])
+				if c := fmt.Sprintf("#%02x%02x%02x", r, g, b); n == 38 {
+					fg = c
+				} else {
+					bgc = c
+				}
+				i += 4
 			case n == 38 && i+2 < len(params) && params[i+1] == "5":
 				c, _ := strconv.Atoi(params[i+2])
 				if c < 16 {
-					fg = c
+					fg = palette[c]
 				}
 				i += 2
 			}
@@ -126,14 +139,18 @@ func main() {
 	out := flag.String("o", "frames.html", "output HTML file")
 	width := flag.Int("width", 100, "terminal columns")
 	height := flag.Int("height", 30, "terminal rows")
+	light := flag.Bool("light", false, "the theme for a light background")
 	flag.Parse()
+	if *light {
+		defaultFg, defaultBg = "#24292f", "#ffffff"
+	}
 
 	var page strings.Builder
 	page.WriteString(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>fleur-tui frames</title><style>
 body{background:#111;color:#ddd;font-family:system-ui,sans-serif;margin:16px}
 h2{font-size:15px;font-weight:600;margin:24px 0 8px}
-pre{background:#1d1f21;padding:12px;border-radius:8px;overflow-x:auto;font:12px/1.25 ui-monospace,Menlo,Consolas,monospace}
+pre{background:` + defaultBg + `;padding:12px;border-radius:8px;overflow-x:auto;font:12px/1.25 ui-monospace,Menlo,Consolas,monospace}
 </style><h1 style="font-size:18px">fleur-tui · rendered frames</h1>
 <p style="font-size:13px;opacity:.7">Each frame is the TUI's own View() for a recorded run, at the stated point in its event stream.</p>`)
 	for _, spec := range flag.Args() {
@@ -154,7 +171,7 @@ pre{background:#1d1f21;padding:12px;border-radius:8px;overflow-x:auto;font:12px/
 		frame := ui.Snapshot(fleur.Run{Name: st.Run.Name}, st, ui.SnapshotOptions{
 			Width: *width, Height: *height, Now: time.UnixMilli(st.Updated + 400),
 			Mode: f[4], Select: f[3], ConfirmCancel: f[5] == "confirm",
-			Filter: f[6], Open: f[7] == "open", BySample: f[8] == "sample", Query: f[9], Tab: f[10]})
+			Light: *light, Filter: f[6], Open: f[7] == "open", BySample: f[8] == "sample", Query: f[9], Tab: f[10]})
 		page.WriteString("<h2>" + html.EscapeString(f[0]) + "</h2><pre>" + toHTML(frame) + "</pre>\n")
 	}
 	if err := os.WriteFile(*out, []byte(page.String()), 0o644); err != nil {

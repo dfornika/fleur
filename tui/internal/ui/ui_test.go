@@ -2,6 +2,9 @@ package ui
 
 import (
 	"fmt"
+	"github.com/charmbracelet/colorprofile"
+	"image/color"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,7 +36,7 @@ func replayModel(t *testing.T) Model {
 func TestReplayView(t *testing.T) {
 	out := plain(replayModel(t))
 	for _, want := range []string{"fleur", "succeeded", "replay", "steps 2/2", "5 executed",
-		"✓ stats   4/4  295ms", "✓ report       131ms", "report", "▸ stats", "✓ 4", "4/4", "time", "cpu", "mem", "▾ unfold all", "Search [", "type to search", "q quit"} {
+		"✓ stats   ━━━━━━━━━━━━━━━━  4/4  295ms", "✓ report                         131ms", "report", "▸ stats", "✓ 4", "4/4", "time", "cpu", "mem", "▾ unfold all", "Search [", "type to search", "q quit"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("view lacks %q:\n%s", want, out)
 		}
@@ -159,13 +162,13 @@ func clickBar(t *testing.T, m Model, label string) Model {
 		t.Fatalf("no %q in the toolbar", label)
 	}
 	x = lipgloss.Width(ansiRe.ReplaceAllString(bar, "")[:x])
-	return clickAt(m, x+2, l.tasksTop+2) // the label's first cell
+	return clickAt(m, x+2, l.tasksTop+1) // the label's first cell
 }
 
 func TestMouse(t *testing.T) {
 	m := replayModel(t)
 	l := m.layout()
-	rowY := func(i int) int { return l.tasksTop + 1 + tasksChrome + i }
+	rowY := func(i int) int { return l.tasksTop + tasksChrome + i }
 
 	m = clickAt(m, 5, rowY(0)) // the stats group header: unfold
 	if !strings.Contains(plain(m), "▾ stats") {
@@ -205,7 +208,7 @@ func TestMouse(t *testing.T) {
 		t.Error("✕ clears the search")
 	}
 
-	m = clickAt(m, 5, l.stepsTop+2) // the first step in the steps pane
+	m = clickAt(m, 5, l.stepsTop+1) // the first step in the steps pane
 	if m.selKey != "g:stats" || !strings.Contains(plain(m), "▾ stats") {
 		t.Errorf("clicking a step shows its tasks (selected %s)", m.selKey)
 	}
@@ -236,17 +239,17 @@ func clickHdr(t *testing.T, m Model, label string) Model {
 	if x < 0 {
 		t.Fatalf("no %q in the column header", label)
 	}
-	return clickAt(m, lipgloss.Width(p[:x])+2, l.tasksTop+3)
+	return clickAt(m, lipgloss.Width(p[:x])+2, l.tasksTop+2)
 }
 
 func TestFixedLayoutAndScrolling(t *testing.T) {
 	m := press(replayModel(t), "+")
-	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
 	m = next.(Model)
 	lines := func(m Model) int { return strings.Count(plain(m), "\n") + 1 }
 	n := lines(m)
-	if n != 24 {
-		t.Errorf("the screen is %d lines, want 24", n)
+	if n != 20 {
+		t.Errorf("the screen is %d lines, want 20", n)
 	}
 	if !strings.Contains(plain(m), "scroll for more") {
 		t.Fatalf("a long list says it scrolls:\n%s", plain(m))
@@ -335,7 +338,7 @@ func TestDetailPane(t *testing.T) {
 	bar, _ := m.tabBar(m.selected())
 	p := ansiRe.ReplaceAllString(bar, "")
 	x := lipgloss.Width(p[:strings.Index(p, "command")])
-	m = settle(clickAt(m, x+2, l.detailTop+1))
+	m = settle(clickAt(m, x+3, l.detailTop)) // the title starts a cell further in
 	if out := plain(m); !strings.Contains(out, "exec tool --flag") {
 		t.Errorf("clicking 'command' shows .command.sh:\n%s", out)
 	}
@@ -380,7 +383,7 @@ func TestTraceLinks(t *testing.T) {
 	y := -1
 	for i := range lines {
 		if links[i] == "/w/trim" {
-			y = l.detailTop + 2 + i - start
+			y = l.detailTop + 1 + i - start
 		}
 	}
 	m = clickAt(m, 20, y)
@@ -517,5 +520,37 @@ func TestCutOffTimesStopAtRunEnd(t *testing.T) {
 	m.now = time.UnixMilli(100_000_000)
 	if got := m.elapsed(1000, 0); got != dur(4000) {
 		t.Errorf("an unfinished step of an ended run: %s", got)
+	}
+}
+
+func TestBarCells(t *testing.T) {
+	for _, c := range []struct {
+		total  int
+		counts map[string]int
+		want   map[string]int
+	}{
+		{4, map[string]int{"done": 4}, map[string]int{"done": 10}},
+		{1000, map[string]int{"done": 999}, map[string]int{"done": 9}},                           // not full until done
+		{1000, map[string]int{"done": 500, "failed": 1}, map[string]int{"done": 5, "failed": 1}}, // a failure shows
+		{10, map[string]int{"done": 2, "running": 3, "waiting": 5}, map[string]int{"done": 2, "running": 3}},
+		{0, nil, map[string]int{}},
+	} {
+		if got := barCells(10, c.total, c.counts); !maps.Equal(got, c.want) {
+			t.Errorf("barCells(10, %d, %v) = %v, want %v", c.total, c.counts, got, c.want)
+		}
+	}
+}
+
+func TestThemeFollowsTheTerminal(t *testing.T) {
+	defer applyTheme(true, true)
+	m := replayModel(t)
+	darkView := m.View().Content
+	next, _ := m.Update(tea.BackgroundColorMsg{Color: color.White})
+	if next.(Model).View().Content == darkView {
+		t.Error("a light background changes the colours")
+	}
+	next, _ = next.Update(tea.ColorProfileMsg{Profile: colorprofile.ANSI})
+	if v := next.(Model).View().Content; !strings.Contains(v, "\x1b[7m") {
+		t.Error("with few colours the selection is in reverse video")
 	}
 }

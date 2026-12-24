@@ -51,6 +51,7 @@ type Model struct {
 	disconnected  bool
 	status        string // a transient message for the footer
 	now           time.Time
+	light, plain  bool   // the terminal: a light background; fewer than 256 colours
 	modeLabel     string // overrides the header's live/replay label (snapshots)
 }
 
@@ -253,9 +254,9 @@ func tick() tea.Cmd {
 // Init starts the event stream (live) and the clock.
 func (m Model) Init() tea.Cmd {
 	if m.client != nil {
-		return tea.Batch(waitEvent(m.client), tick())
+		return tea.Batch(waitEvent(m.client), tick(), tea.RequestBackgroundColor)
 	}
-	return tick()
+	return tea.Batch(tick(), tea.RequestBackgroundColor)
 }
 
 // selected is the selected task; for a group header, the task most worth
@@ -296,6 +297,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		m.light = !msg.IsDark()
+		applyTheme(!m.light, !m.plain)
+	case tea.ColorProfileMsg:
+		m.plain = !richProfile(msg.Profile)
+		applyTheme(!m.light, !m.plain)
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 	case tea.KeyPressMsg:
@@ -508,27 +515,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // ---------------------------------------------------------------------------
 
 var (
-	bold   = lipgloss.NewStyle().Bold(true)
-	dim    = lipgloss.NewStyle().Faint(true)
-	title  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("5"))
-	head   = lipgloss.NewStyle().Bold(true).Underline(true)
-	selSty = lipgloss.NewStyle().Reverse(true)
-	box    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Padding(0, 1)
-
-	statusColor = map[string]string{
-		"running": "3", "submitted": "3", "queued": "4", "waiting": "4", "succeeded": "2", "done": "2",
-		"cached": "6", "skipped": "8", "failed": "1", "cancelled": "8", "retried": "5",
-	}
 	statusIcon = map[string]string{
 		"running": "●", "submitted": "○", "queued": "◌", "succeeded": "✓", "done": "✓",
 		"cached": "↺", "skipped": "–", "waiting": "◌", "failed": "✗", "cancelled": "⊘", "retried": "↻",
 		"pending": "·",
 	}
 )
-
-func colored(status, s string) string {
-	return lipgloss.NewStyle().Foreground(lipgloss.Color(statusColor[status])).Render(s)
-}
 
 func dur(ms int64) string {
 	if ms <= 0 {
@@ -545,14 +537,16 @@ func dur(ms int64) string {
 	}
 }
 
+// clock is now, but never before the latest event (it ticks once a second;
+// a step that started since would show no time).
+func (m Model) clock() int64 { return max(m.now.UnixMilli(), m.st.Updated) }
+
 func (m Model) elapsed(start, end int64) string {
 	if start == 0 {
 		return ""
 	}
 	if end == 0 {
-		// now, but never before the latest event (the clock ticks once a
-		// second; a step that started since would show no time)
-		end = max(m.now.UnixMilli(), m.st.Updated)
+		end = m.clock()
 		if m.st.Run.End > 0 { // the run is over: what was cut off stopped with it
 			end = m.st.Run.End
 		}
@@ -589,10 +583,15 @@ func (m Model) header() string {
 	if status == "" {
 		status = "starting"
 	}
-	line1 := title.Render("fleur") + "  " + bold.Render(name) + "  " +
+	line1 := title.Render("✿ fleur") + "  " + bold.Render(name) + "  " +
 		colored(status, statusIcon[status]+" "+status) + "  " + dim.Render(mode)
 	stepsDone, stepsTotal := m.st.StepProgress()
-	counts := fmt.Sprintf("steps %d/%d · tasks %d executed, %d cached", stepsDone, stepsTotal,
+	parts, whole := overall(m.st)
+	pct := 0
+	if whole > 0 {
+		pct = 100 * (parts["done"] + parts["skipped"]) / whole
+	}
+	counts := fmt.Sprintf("%s %3d%%  ", bar(headerBarW, whole, parts), pct) + fmt.Sprintf("steps %d/%d · tasks %d executed, %d cached", stepsDone, stepsTotal,
 		m.st.Executed, m.st.Cached)
 	if m.st.Failed > 0 {
 		counts += colored("failed", fmt.Sprintf(", %d failed", m.st.Failed))
@@ -600,7 +599,15 @@ func (m Model) header() string {
 	if m.st.Retries > 0 {
 		counts += fmt.Sprintf(", %d retried", m.st.Retries)
 	}
-	line2 := counts + dim.Render(fmt.Sprintf("  ·  %s  ·  %s", m.elapsed(r.Start, r.End), r.Executor))
+	clock := m.elapsed(r.Start, r.End)
+	if ms, least, ok := m.st.Eta(m.clock()); ok {
+		more := ""
+		if least { // steps to come that nothing is known about yet
+			more = "+"
+		}
+		clock += " · ~" + state.EtaText(ms) + more + " left"
+	}
+	line2 := counts + dim.Render("  ·  "+clock+"  ·  "+r.Executor)
 	out := line1 + "\n" + line2
 	if r.Error != "" {
 		out += "\n" + colored("failed", trunc(r.Error, m.width-2))
@@ -650,23 +657,39 @@ func scrollNote(start, end, n int) string {
 	return dim.Render(fmt.Sprintf("   %d–%d of %d · scroll for more", start+1, end, n))
 }
 
+const (
+	headerBarW = 24
+	stepBarW   = 16
+)
+
 // stepLines are the steps pane's rows, one per step group, in aligned
-// columns: path, progress, elapsed, then counts by status ("3 running",
+// columns: path, progress, elapsed, time left, then counts by status ("3 running",
 // "33 waiting", ...), each status in its own slot. Widths are taken over
 // all steps, so scrolling does not shift the columns.
 func (m Model) stepLines(width int) []string {
 	type stepRow struct {
-		status, path, prog, elapsed string
-		counts                      map[string]int
+		status, path, bar, prog, elapsed, eta string
+		counts                                map[string]int
 	}
 	breakdown := []string{"running", "waiting", "failed", "skipped", "cancelled"}
 	var rows []stepRow
-	pathW, progW, elW := 0, 0, 0
+	pathW, progW, elW, barW, etaW := 0, 0, 0, 0, 0
+	etas := m.st.Etas(m.clock())
 	slotW := map[string]int{}
 	// a step of a scattered sub-workflow runs once per scatter job: one row
 	// per step, with its runs counted ("per_sample/qc 31/40 · 8 running")
 	for _, g := range m.st.StepGroups() {
 		r := stepRow{status: g.Status(), path: g.Key}
+		if parts, n := g.Progress(); n > 1 {
+			r.bar = bar(stepBarW, n, parts)
+			barW = stepBarW
+			if m.st.Run.Status == "running" { // reserved, so nothing moves when one appears
+				etaW = len("~1h10m left")
+			}
+		}
+		if e, ok := etas[g.Key]; ok {
+			r.eta = "~" + state.EtaText(e) + " left"
+		}
 		if r.status != "pending" {
 			r.elapsed = m.elapsed(g.Start, g.End)
 		}
@@ -693,15 +716,31 @@ func (m Model) stepLines(width int) []string {
 		elW = max(elW, len(r.elapsed))
 		rows = append(rows, r)
 	}
-	pathW = min(pathW, max(12, width-2-progW-elW-4)) // the path wins over the counts
+	if width < 80 { // narrow: the numbers say it
+		barW, etaW = 0, 0
+	}
+	extra := 0
+	if barW > 0 {
+		extra += 2 + barW
+	}
+	if etaW > 0 {
+		extra += 2 + etaW
+	}
+	pathW = min(pathW, max(12, width-2-progW-elW-4-extra)) // the path wins over the counts
 	var out []string
 	for _, r := range rows {
 		if r.status == "pending" { // upcoming: dimmed, no columns
 			out = append(out, dim.Render(statusIcon["pending"]+" "+r.path))
 			continue
 		}
-		line := colored(r.status, statusIcon[r.status]) + " " + padR(r.path, pathW) +
-			"  " + padL(r.prog, progW) + "  " + dim.Render(padL(r.elapsed, elW))
+		line := colored(r.status, statusIcon[r.status]) + " " + padR(r.path, pathW)
+		if barW > 0 {
+			line += "  " + padR(r.bar, barW)
+		}
+		line += "  " + padL(r.prog, progW) + "  " + dim.Render(padL(r.elapsed, elW))
+		if etaW > 0 {
+			line += "  " + dim.Render(padR(r.eta, etaW))
+		}
 		var slots []string
 		for _, st := range breakdown {
 			if slotW[st] == 0 {
@@ -939,17 +978,17 @@ func (m Model) toolbar() (string, []hit) {
 	return s.b.String(), s.hits
 }
 
-// option is a toolbar choice: reverse video when chosen.
+// option is a toolbar choice: highlighted when chosen.
 func option(label string, on bool) string {
 	if on {
-		return selSty.Render(" " + label + " ")
+		return pill.Render(" " + label + " ")
 	}
 	return dim.Render(" " + label + " ")
 }
 
 // button is a clickable action.
 func button(label string) string {
-	return lipgloss.NewStyle().Foreground(lipgloss.Color("4")).Render(label)
+	return buttonSty.Render(label)
 }
 
 // setOpen folds (false) or unfolds (true) every task group.
@@ -1005,16 +1044,16 @@ const headerH = 3 // run name, counts, error
 func (m Model) layout() layout {
 	w := max(40, m.width)
 	l := layout{w: w, inner: w - 4, stepsTop: headerH}
-	avail := max(16, m.height) - headerH - 1 - 3*2 // header, footer, borders
+	avail := max(16, m.height) - headerH - 1 - 3*2 // header, footer, borders (with the titles)
 	_, total := m.st.StepProgress()
 	n := max(1, len(m.st.StepGroups()), total)
-	l.stepRows = max(1, min(n, avail/5))
-	rest := avail - 1 - l.stepRows // the steps pane: title + rows
+	l.stepRows = max(1, min(n, avail/3))
+	rest := avail - l.stepRows
 	tasksBody := rest * 2 / 3
-	l.taskRows = max(2, tasksBody-2) // title, toolbar
-	l.detailRows = max(1, rest-tasksBody-1)
-	l.tasksTop = l.stepsTop + l.stepRows + 3
-	l.detailTop = l.tasksTop + l.taskRows + 4
+	l.taskRows = max(2, tasksBody-1) // toolbar
+	l.detailRows = max(1, rest-tasksBody)
+	l.tasksTop = l.stepsTop + l.stepRows + 2
+	l.detailTop = l.tasksTop + l.taskRows + 3
 	return l
 }
 
@@ -1159,11 +1198,11 @@ func (m *Model) click(x, y int) {
 	case y < l.tasksTop: // the steps pane: show that step's tasks
 		gs := m.st.StepGroups()
 		start, end := m.stepWindow(len(gs), l.stepRows)
-		if k := start + y - l.stepsTop - 2; k >= start && k < end {
+		if k := start + y - l.stepsTop - 1; k >= start && k < end {
 			m.showStep(gs[k].Key)
 		}
 	case y < l.detailTop:
-		line := y - l.tasksTop - 1
+		line := y - l.tasksTop // 0: the border, with the title
 		var hits []hit
 		switch line {
 		case 1:
@@ -1189,10 +1228,10 @@ func (m *Model) click(x, y int) {
 		}
 	default: // the detail pane: its tabs, and links in the overview
 		t := m.selected()
-		if y == l.detailTop+1 {
+		if y == l.detailTop { // the tabs are the title, one cell further in
 			_, hits := m.tabBar(t)
 			for _, h := range hits {
-				if col >= h.x0 && col < h.x1 {
+				if col-1 >= h.x0 && col-1 < h.x1 {
 					h.act(m)
 					return
 				}
@@ -1201,7 +1240,7 @@ func (m *Model) click(x, y int) {
 		}
 		if t != nil {
 			_, start, _, links := m.detailView(t, l.inner, l.detailRows)
-			if wd, ok := links[start+y-l.detailTop-2]; ok {
+			if wd, ok := links[start+y-l.detailTop-1]; ok {
 				m.jumpTo(wd)
 			}
 		}
@@ -1263,7 +1302,7 @@ func (m Model) tasks(width, height int) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// rowView renders one row of the task list (selected: reverse video).
+// rowView renders one row of the task list (selected: highlighted).
 func (m Model) rowView(r row, c cols, gc groupCols, width int, sel bool) string {
 	if r.t != nil {
 		t := r.t
@@ -1273,12 +1312,22 @@ func (m Model) rowView(r row, c cols, gc groupCols, width int, sel bool) string 
 		}
 		tm, cpu, mem := m.metrics(t)
 		indent := strings.Repeat("  ", r.depth)
-		line := indent + statusIcon[t.Status] + " " + padR(t.Label, c.label-len(indent)) +
-			c.cells(t.Tag, t.Status, exit, tm, cpu, mem)
 		if sel {
-			return selSty.Render(line)
+			return selSty.Render(indent + statusIcon[t.Status] + " " + padR(t.Label, c.label-len(indent)) +
+				c.cells(t.Tag, t.Status, exit, tm, cpu, mem))
 		}
-		return colored(t.Status, line)
+		// colour where it says something: finished tasks stay quiet
+		label, status := t.Label, dim.Render(t.Status)
+		switch t.Status {
+		case "succeeded", "cached", "cancelled":
+			exit = dim.Render(exit)
+		case "failed":
+			label, status, exit = colored("failed", label), colored("failed", t.Status), colored("failed", exit)
+		default:
+			status = colored(t.Status, t.Status)
+		}
+		return indent + colored(t.Status, statusIcon[t.Status]) + " " + padR(label, c.label-len(indent)) +
+			c.cells(dim.Render(t.Tag), status, exit, dim.Render(tm), dim.Render(cpu), dim.Render(mem))
 	}
 	g := r.g
 	arrow := "▸"
@@ -1291,6 +1340,9 @@ func (m Model) rowView(r row, c cols, gc groupCols, width int, sel bool) string 
 		icon = statusIcon[st]
 	}
 	prog, span, cpu, mem := m.groupMetrics(g)
+	if !sel {
+		span, cpu, mem = dim.Render(span), dim.Render(cpu), dim.Render(mem)
+	}
 	var line string
 	if g.Chain != nil { // by sample: name, then the sample's steps across
 		nameW := min(c.label, 28)
@@ -1325,9 +1377,9 @@ func (m Model) View() tea.View {
 	l := m.layout()
 	w, inner := l.w, l.inner
 	header := fit(m.header(), headerH, w)
-	steps := box.Width(w).Render(fit(m.steps(inner, l.stepRows), 1+l.stepRows, inner))
-	tasks := box.Width(w).Render(fit(m.tasks(inner, l.taskRows), 2+l.taskRows, inner))
-	detail := box.Width(w).Render(fit(m.detailPane(inner, l.detailRows), 1+l.detailRows, inner))
+	steps := pane(m.steps(inner, l.stepRows), w, l.stepRows)
+	tasks := pane(m.tasks(inner, l.taskRows), w, 1+l.taskRows)
+	detail := pane(m.detailPane(inner, l.detailRows), w, l.detailRows)
 	help := "↑/↓ select · enter fold · / search · f show · t group · 1-6 tab"
 	if (m.client != nil && !m.disconnected || m.modeLabel == "live") && m.st.Run.Status == "running" {
 		help += " · c cancel run"
@@ -1348,7 +1400,7 @@ func (m Model) View() tea.View {
 	}
 	body := []string{header, steps, tasks, detail}
 	if m.picking {
-		body = []string{header, box.Width(w).Render(m.pickerView(inner))}
+		body = []string{header, pane(m.pickerView(inner), w, 1+m.pickerRows())}
 	}
 	v := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, append(body, truncANSI(footer, w))...))
 	v.AltScreen = true

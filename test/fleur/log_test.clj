@@ -99,16 +99,23 @@
           "a run whose task is not running yet is waiting; the latest in-flight tag")
       (testing "the live block: header, aligned rows"
         (is (= (str "⠋ r · steps 1/3 · 1 waiting, 1 done · 3.0s\n"
-                    "  ✓ ref          1.0s\n"
-                    "  ◌ per     0/3  2.0s                          s2\n"
-                    "  ◌ per/qc  1/3  2.0s              1 waiting   s2")
+                    "  ✓ ref                        1.0s\n"
+                    "  ◌ per     ────────────  0/3  2.0s                                       s2\n"
+                    "  ◌ per/qc  ━━━━────────  1/3  2.0s                           1 waiting   s2")
                (log/render-live st 3000 {:tick-ms 0}))
             "tags line up, also on rows without counts; running/waiting reserved")
         (let [w (atom {:key 12 :slots {:waiting 11}})]
-          (is (= "  ◌ per/qc        1/3  2.0s              1 waiting     s2"
+          (is (= "  ◌ per/qc        ━━━━────────  1/3  2.0s                           1 waiting     s2"
                  (-> (log/render-live st 3000 {:widths w}) str/split-lines last))
               "across redraws columns never narrow")
           (is (= 12 (:key @w)))))
+      (testing "on a narrow terminal the bars and estimates give way to the numbers"
+        (is (= "  ◌ per/qc  1/3  2.0s              1 waiting   s2"
+               (-> (log/render-live st 3000 {:cols 80}) str/split-lines last))))
+      (testing "colour never changes the text"
+        (doseq [cols [30 80 120], color [true :256]]
+          (is (= (log/render-live st 3000 {:cols cols})
+                 (str/replace (log/render-live st 3000 {:cols cols :color? color}) #"\u001b\[[0-9;]*m" "")))))
       (testing "too many rows for the terminal: finished steps collapse, then the rest is cut"
         (is (= (str "⠋ r · steps 1/3 · 1 waiting, 1 done · 3.0s\n"
                     "  ✓ 1 finished step\n"
@@ -131,6 +138,32 @@
       (is (= (str "✗ r · steps 0/1 · 0 done, 1 failed · 600ms\n"
                   "  ⊘ a  600ms   1 failed")
              (log/render-live st 9999 {:final? true}))))))
+
+;; the same run and numbers as the TUI's TestEta (tui/internal/state)
+(deftest step-etas-test
+  (let [evs (concat
+             [["run-start" {:name "r"} 1]
+              ["workflow-start" {:path "" :n-steps 2 :steps ["align" "gather"]} 1]
+              ["step-start" {:path "align" :step "align"} 1]
+              ["scatter-start" {:path "align" :n 10} 1]
+              ["task-cached" {:workdir "/0" :step "align/0" :path ["align" 0]} 1]]
+             (for [i (range 1 5)]
+               ["task-start" {:workdir (str "/" i) :step (str "align/" i) :path ["align" i]} 1])
+             (for [i [1 2]] ["task-running" {:workdir (str "/" i)} 1000])
+             (for [i [1 2]] ["task-done" {:workdir (str "/" i) :success? true :exit 0} 11000])
+             (for [i [3 4]] ["task-running" {:workdir (str "/" i)} 11000]))
+        st (state-of evs)]
+    (testing "5 waiting x 10 s + 2 running with 6 s left each, two at a time"
+      (is (= {"align" 31000} (log/step-etas st 15000))))
+    (testing "shown on the step's row, and in the header as at least that (gather is unknown)"
+      (let [[head row] (str/split-lines (log/render-live st 15000))]
+        (is (str/ends-with? head "~35s+ left"))
+        (is (str/includes? row "  ~35s left"))))
+    (testing "no estimate for the run while a step in progress has none"
+      (let [st (events/apply-event st {:seq 99 :t 15000 :event "step-start" :data {:path "gather" :step "gather"}})]
+        (is (not (str/includes? (first (str/split-lines (log/render-live st 15000))) "left")))))
+    (testing "none once the run has ended"
+      (is (not (str/includes? (log/render-live st 15000 {:final? true}) "left"))))))
 
 (deftest progress-handler-test
   (testing "the block is redrawn in place; step lifecycle prints nothing above it; the final block stays"

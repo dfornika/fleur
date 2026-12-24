@@ -117,7 +117,12 @@
    else `COLUMNS`/`LINES`) and whether to use colour (not with `NO_COLOR`)."
   []
   (let [n (fn [& ks] (some #(some-> (env %) str/trim parse-long) ks))]
-    (cond-> {:color? (and (stderr-tty?) (str/blank? (env "NO_COLOR")))}
+    (cond-> {:color? (and (stderr-tty?) (str/blank? (env "NO_COLOR"))
+                          ;; the TUI's softer colours where there are enough
+                          (if (or (str/includes? (or (env "TERM") "") "256color")
+                                  (not (str/blank? (env "COLORTERM"))))
+                            :256
+                            true))}
       (n "FLEUR_COLUMNS" "COLUMNS") (assoc :cols (n "FLEUR_COLUMNS" "COLUMNS"))
       (n "FLEUR_LINES" "LINES") (assoc :lines (n "FLEUR_LINES" "LINES")))))
 

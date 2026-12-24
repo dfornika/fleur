@@ -19,11 +19,13 @@ type SnapshotOptions struct {
 	Query         string    // search
 	Tab           string    // detail pane tab ("" = by the task's status)
 	ConfirmCancel bool      // show the cancel prompt
+	Light         bool      // the theme for a light background
 }
 
 // Snapshot renders one frame of the cockpit for `st` as it would appear on
 // screen (ANSI text), reading the selected task's stderr from disk.
 func Snapshot(run fleur.Run, st *state.State, o SnapshotOptions) string {
+	applyTheme(!o.Light, true)
 	m := New(run, nil, st)
 	m.width, m.height, m.now, m.modeLabel = o.Width, o.Height, o.Now, o.Mode
 	m.bySample, m.query = o.BySample, o.Query

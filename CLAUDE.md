@@ -387,7 +387,12 @@ task's tag, Nextflow-style). Columns don't jump: within a run their widths
 only grow (`:widths`), the name column is sized from every step of the
 started workflows (`workflow-start` carries `:steps`), the progress and
 running/waiting columns are reserved, and the rare failed/skipped/cancelled
-counts come after the tag. Rows beyond the terminal height collapse
+counts come after the tag. From 100 columns up, scattered steps also get a
+segmented progress bar (`bar-parts`) and a reserved `~4m left` column
+(`step-etas`: tasks left at the mean duration of the step's finished,
+uncached tasks over those running now; the header shows the run's only once
+every step in progress has one). Colours: 256-colour shades when `TERM`/
+`COLORTERM` allow (`:color? :256`), else the basic 16. Rows beyond the terminal height collapse
 (finished steps into one line, then `… n more`); lines are cut to its width.
 Only the run's first line, warnings, task failures and the summary print
 above it; retries and image pulls are counted/logged only. When the run
@@ -485,7 +490,11 @@ finished run (from the selected task's step): the TUI starts a detached
 `o` is the run picker (`internal/ui/picker.go`: runs newest first, reruns
 indented under the run they resumed; status/counts from each run's last
 `run-summary`). The Steps pane lists steps not started yet, dimmed, from
-`workflow-start`'s `:steps`. `cd tui && go test
+`workflow-start`'s `:steps`. Colours live in `internal/ui/theme.go` (dark and
+light palettes, picked from the terminal's background; reverse-video
+selection below 256 colours), as do the panes' titled borders (`pane`) and
+progress bars (`bar`). Estimates are `internal/state/eta.go`, the same
+calculation as `fleur.log/step-etas`: change both together. `cd tui && go test
 ./... && go build -o fleur-tui .` (Go is installed in `~/.local/go`). See
 `tui/README.md`.
 
