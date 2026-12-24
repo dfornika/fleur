@@ -11,7 +11,14 @@
 #   2. the newest target/cwl-runner-*-standalone.jar next to this script's repo
 set -euo pipefail
 
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# follow symlinks, so that a link on the PATH still finds the repo's jar
+self="${BASH_SOURCE[0]}"
+while [[ -L "$self" ]]; do
+  link="$(readlink "$self")"
+  [[ "$link" == /* ]] || link="$(dirname "$self")/$link"
+  self="$link"
+done
+here="$(cd "$(dirname "$self")" && pwd)"
 
 if [[ -n "${FLEUR_JAR:-}" ]]; then
   jar="$FLEUR_JAR"

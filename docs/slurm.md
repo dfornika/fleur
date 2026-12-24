@@ -7,19 +7,9 @@ Containers (DockerRequirement) run with Apptainer on the compute nodes.
 
 ## 1. Install
 
-You need Java 21+ on the submit node and, on the compute nodes, whatever the
-tools need: Apptainer (or Singularity) for containerized tools.
-
-```bash
-git clone <fleur repo> && cd fleur
-clojure -T:build uber                       # -> target/cwl-runner-0.1.0-standalone.jar
-ln -s "$(pwd)/bin/cwl-runner" ~/.local/bin/cwl-runner
-cwl-runner --version
-```
-
-Or copy the jar anywhere and run `java -jar cwl-runner-0.1.0-standalone.jar`.
-The `bin/cwl-runner` wrapper adds a startup cache (`$FLEUR_JAR` selects the
-jar).
+[Install Fleur](install.md) on the submit node, which needs Java 21 or newer.
+The compute nodes need whatever the tools need: Apptainer (or Singularity)
+for containerized tools.
 
 ## 2. Configure a profile
 
