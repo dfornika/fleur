@@ -18,10 +18,12 @@
 
    Run states are plain data, with `clojure.datafy` navigation attached
    (Portal, REBL, or `clojure.datafy/nav` by hand): from the run into
-   `:steps` (each step shows its sub-steps and tasks) and `:tasks` (each
-   task shows its work-dir files: `.command.sh`, `.command.run`, stdout,
-   stderr, `out/`), from a file into its contents, and from a task input to
-   the task that produced it.
+   `:steps` (each step shows its sub-steps, tasks and CWL source) and
+   `:tasks` (each task shows its work-dir files: `.command.sh`,
+   `.command.run`, stdout, stderr, `out/`), from a file into its contents
+   (JSON, EDN, YAML/CWL, CSV and TSV as data), from a final output or a task
+   input to the task that produced it, from a task output to the tasks that
+   read it, and from a run to the one it resumed and its reruns.
 
    The timeline: `events` (the recorded events), `state-at` (the state after
    an event or at a time) and `states` (every intermediate state, lazily) let
@@ -30,15 +32,18 @@
   (:require [clj-yaml.core :as yaml]
             [clojure.core.protocols :as p]
             [clojure.data.json :as json]
+            [clojure.datafy :as d]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [fleur.config :as config]
             [fleur.engine :as engine]
             [fleur.events :as events]
+            [fleur.files :as files]
             [fleur.history :as hist]
             [fleur.inputs :as in]
             [fleur.log :as log]
             [fleur.process :as process]
+            [fleur.source :as source]
             [fleur.workdir :as wd])
   (:import [java.io File]
            [java.util UUID]))
@@ -47,38 +52,16 @@
 ;;; Files
 ;;; ---------------------------------------------------------------------------
 
-(def max-file-chars
-  "Navigating into a file shows at most this many characters."
-  (* 256 1024))
-
-(declare file-view)
-
-(defn- dir-view
-  "A directory as a sorted map of entry name -> path, navigable into each
-   entry."
-  [^File d]
-  (with-meta
-    (into (sorted-map)
-          (map (fn [^File f] [(str (.getName f) (when (.isDirectory f) "/")) (.getPath f)]))
-          (.listFiles d))
-    {`p/nav (fn [_ _ v] (file-view v))}))
-
 (defn file-view
-  "The contents of the file at `path` (text, at most `max-file-chars`), a
-   navigable listing of a directory, or nil when it does not exist."
+  "What navigating into a file shows: JSON, EDN, YAML/CWL and CSV/TSV files as
+   data, other text as text, a directory as its entries (`fleur.files/view`)."
   [path]
-  (let [f (io/file (str/replace-first (str path) #"^file://" ""))]
-    (cond
-      (.isDirectory f) (dir-view f)
-      (.isFile f)
-      (with-open [r (io/reader f)]
-        (let [buf (char-array max-file-chars)
-              n (.read r buf 0 max-file-chars)
-              s (if (pos? n) (String. buf 0 n) "")]
-          (if (and (= n max-file-chars) (>= (.read r) 0))
-            (str s "\n… (truncated at " max-file-chars " characters)")
-            s)))
-      :else nil)))
+  (files/view path))
+
+(defn file-text
+  "A file's text, whatever its type (at most `fleur.files/max-text-chars`)."
+  [path]
+  (files/text path))
 
 (def ^:private task-files
   [[:command.sh :command-sh] [:command.run :command-run] [:command.out :stdout]
@@ -99,41 +82,159 @@
 ;;; Navigable views
 ;;; ---------------------------------------------------------------------------
 
-(declare state-view task-view step-view)
+(declare state-view task-view step-view load-run)
 
-(defn- producers
-  "Output path -> task work dir, over every task of `state`."
+(def ^:private last-links
+  ;; [state links] of the state looked at last: viewing every task of a run
+  ;; asks for the same links each time
+  (atom nil))
+
+(defn- links
+  "How the tasks of `state` are connected by files:
+   `{:producer {path dir} :consumers {path [dir ...]} :outputs [[entry dir] ...]}`."
   [state]
-  (into {}
-        (for [[dir t] (:tasks state)
-              o (:outputs t)
-              :when (:path o)]
-          [(:path o) dir])))
+  (let [[st l] @last-links]
+    (if (and l (identical? st state))
+      l
+      (let [tasks (for [dir (:task-order state)] [dir (get-in state [:tasks dir])])
+            outs (vec (for [[dir t] tasks, o (:outputs t) :when (:path o)] [o dir]))
+            l {:producer (into {} (map (fn [[o dir]] [(:path o) dir])) outs)
+               :consumers (reduce (fn [m [dir t]]
+                                    (reduce #(update %1 %2 (fnil conj []) dir)
+                                            m (distinct (keep :path (:inputs t)))))
+                                  {} tasks)
+               :outputs outs}]
+        (reset! last-links [state l])
+        l))))
+
+(defn- task-label [state dir]
+  (let [t (get-in state [:tasks dir])] (log/task-name (:label t) (:tag t))))
+
+(defn- same-file? [a b]
+  (try (java.nio.file.Files/isSameFile (.toPath (files/file-of a)) (.toPath (files/file-of b)))
+       (catch Exception _ false)))
+
+(defn- file-name [path] (.getName (files/file-of path)))
+
+(defn- producer-of
+  "The work dir of the task that made File object or manifest entry `v`, or
+   nil. A final output published into an outdir is a copy or a hard link of a
+   task's file: it is matched by name and checksum, and must be unambiguous."
+  [state v]
+  (let [path (some-> (or (:path v) (:location v)) files/file-of .getPath)
+        {:keys [producer outputs]} (links state)]
+    (or (get producer path)
+        (when (and path (:checksum v))
+          (let [same (filter (fn [[o _]] (and (= (:checksum v) (:checksum o))
+                                              (= (file-name path) (file-name (:path o)))))
+                             outputs)
+                dirs (distinct (map second same))]
+            (if (next dirs)
+              (some (fn [[o dir]] (when (same-file? path (:path o)) dir)) same)
+              (first dirs)))))))
+
+(defn- indexed-view
+  "A vector navigable into each entry with `f`."
+  [v f]
+  (with-meta (vec v) {`p/nav (fn [_ _ x] (f x))}))
 
 (defn- file-list-view
-  "A task's `:inputs`/`:outputs` manifest; navigating into an entry gives the
-   task that produced the file (inputs) or else the file's contents."
+  "A task's `:inputs`/`:outputs` manifest. Navigating into an entry gives the
+   task that produced the file (inputs) or else the file's contents. An input
+   made by a task names it (`:from`), an output the tasks that read it
+   (`:read-by`), both navigable; an entry's `:path` leads to the contents."
   [state entries inputs?]
-  (with-meta (vec entries)
-    {`p/nav (fn [_ _ e]
-              (or (when inputs?
-                    (when-let [dir (get (producers state) (:path e))]
-                      (task-view state dir)))
-                  (file-view (:path e))))}))
+  (let [{:keys [producer consumers]} (links state)]
+    (with-meta
+      (mapv (fn [e]
+              (let [from (when inputs? (get producer (:path e)))
+                    readers (when-not inputs? (get consumers (:path e)))
+                    by-label (into {} (map (juxt #(task-label state %) identity)) readers)]
+                (with-meta
+                  (cond-> e
+                    from (assoc :from (task-label state from))
+                    (seq readers) (assoc :read-by (indexed-view (map #(task-label state %) readers)
+                                                                #(task-view state (by-label %)))))
+                  {`p/nav (fn [_ k v] (case k
+                                        :path (file-view v)
+                                        :from (task-view state from)
+                                        v))})))
+            entries)
+      {`p/nav (fn [_ _ e]
+                (or (when-let [dir (and inputs? (get producer (:path e)))]
+                      (task-view state dir))
+                    (file-view (:path e))))})))
+
+(defn- file-object? [v]
+  (and (map? v) (contains? #{"File" "Directory"} (:class v))))
+
+(defn- values-view
+  "An input or output object in which navigating into a File/Directory gives
+   `(on-file v)`, and into its `:path` or `:location` the contents."
+  [v on-file]
+  (cond
+    (map? v)
+    (with-meta (into (empty v) (map (fn [[k x]] [k (values-view x on-file)])) v)
+      {`p/nav (fn [_ k x]
+                (cond
+                  (file-object? x) (on-file x)
+                  (and (file-object? v) (#{:path :location} k)) (file-view x)
+                  :else x))})
+    (sequential? v)
+    (with-meta (mapv #(values-view % on-file) v)
+      {`p/nav (fn [_ _ x] (if (file-object? x) (on-file x) x))})
+    :else v))
+
+(defn- source-view
+  "Where the step or task at `path` is defined in the run's CWL files
+   (`fleur.source/find-source`), navigable into the files."
+  [state path]
+  (let [{:keys [workdir run-id]} (:run state)
+        doc (when (and workdir run-id) (:document (hist/read-run workdir run-id)))]
+    (when-let [src (source/find-source doc path workdir)]
+      (let [{:keys [run-file workflow-file]} (meta src)]
+        (with-meta src {`p/nav (fn [_ k v]
+                                 (case k
+                                   :workflow (file-view workflow-file)
+                                   :run (if (string? v) (file-view run-file) v)
+                                   v))})))))
+
+(defn- step-key
+  "The key in `:steps` of the step that ran the task at `path`."
+  [path]
+  (let [p (vec path)]
+    (events/path-key (if (integer? (peek p)) (pop p) p))))
+
+(defn- other-run
+  "The state view of run `ref` (a name or id) in the same work dir as `state`,
+   or nil when it is gone."
+  [state ref]
+  (try @(load-run (get-in state [:run :workdir]) ref)
+       (catch clojure.lang.ExceptionInfo _ nil)))
 
 (defn task-view
   "Task `dir` of `state`: its state entry plus `:files` (the work dir's files
-   that exist), navigable into files and into the producers of its inputs."
+   that exist), `:step` (the step that ran it) and `:source` (its CWL files),
+   navigable into each, into the producers of its inputs and the readers of
+   its outputs, and for a cached task into the same task of the run that
+   executed it (`:resumed-from`)."
   [state dir]
   (when-let [t (get-in state [:tasks dir])]
-    (let [files (work-dir-files dir)]
+    (let [files (work-dir-files dir)
+          step (step-key (:path t))
+          src (source-view state (:path t))]
       (with-meta
         (cond-> (assoc t :files (with-meta files {`p/nav (fn [_ _ v] (file-view v))}))
+          (get-in state [:steps step]) (assoc :step step)
+          src          (assoc :source src)
           (:inputs t)  (update :inputs #(file-list-view state % true))
           (:outputs t) (update :outputs #(file-list-view state % false)))
         {`p/nav (fn [_ k v]
                   (case k
                     :workdir (file-view v)
+                    :step (step-view state v)
+                    :resumed-from (when-let [r (other-run state v)]
+                                    (or (task-view r dir) r))
                     v))
          ;; which run it belongs to, for `retry!`
          ::run (select-keys (:run state) [:run-id :workdir])}))))
@@ -148,8 +249,9 @@
 
 (defn step-view
   "Step `k` (its path key) of `state`: its state entry plus `:tasks` (the
-   tasks run under it, scatter jobs and sub-workflow steps included) and
-   `:steps` (the steps of a sub-workflow it ran)."
+   tasks run under it, scatter jobs and sub-workflow steps included),
+   `:steps` (the steps of a sub-workflow it ran) and `:source` (where it is
+   defined in the CWL files)."
   [state k]
   (when-let [s (get-in state [:steps k])]
     (let [path (:path s)
@@ -161,8 +263,10 @@
           steps (into (array-map)
                       (keep (fn [sk] (let [c (get-in state [:steps sk])]
                                        (when (prefix? path (:path c)) [sk c]))))
-                      (:step-order state))]
+                      (:step-order state))
+          src (source-view state path)]
       (cond-> (assoc s :tasks (keyed-view tasks #(task-view state %)))
+        src (assoc :source src)
         (seq steps) (assoc :steps (keyed-view steps #(step-view state %)))))))
 
 (defn- run-dir-files [state]
@@ -172,12 +276,45 @@
             (keep (fn [[k f]] (when (.exists ^File f) [k (.getPath ^File f)])))
             [[:run.edn (io/file (hist/run-dir workdir run-id) "run.edn")]
              [:inputs.json (hist/inputs-file workdir run-id)]
+             [:outputs.json (hist/outputs-file workdir run-id)]
              [:events.jsonl (hist/events-file workdir run-id)]]))))
 
+(defn- recorded-inputs [workdir run-id]
+  (let [f (hist/inputs-file workdir run-id)]
+    (when (.exists f) (json/read-str (slurp f) :key-fn keyword))))
+
+(defn run-view
+  "The `:run` of `state` with what its history records, navigable: `:outputs`
+   (a File leads to the task that made it), `:inputs` (a File leads to its
+   contents), `:document` (the CWL file), `:resumed-from` (that run) and
+   `:reruns` (the names of the runs resumed from this one)."
+  [state]
+  (let [{:keys [workdir run-id] :as run} (:run state)
+        rec (when (and workdir run-id) (hist/read-run workdir run-id))
+        in (when rec (recorded-inputs workdir run-id))
+        reruns (when rec (for [r (hist/list-runs workdir)
+                               :when (= run-id (get-in r [:resumed-from :run-id]))]
+                           (:name r)))]
+    (with-meta
+      (cond-> run
+        (:document rec)     (assoc :document (:document rec))
+        (:command-line rec) (assoc :command-line (:command-line rec))
+        in                  (assoc :inputs (values-view in #(file-view (or (:path %) (:location %)))))
+        (seq reruns)        (assoc :reruns (indexed-view reruns #(other-run state %)))
+        (:outputs run)      (update :outputs values-view
+                                    #(or (some->> (producer-of state %) (task-view state))
+                                         (file-view (or (:path %) (:location %))))))
+      {`p/nav (fn [_ k v]
+                (case k
+                  (:document :workdir) (file-view v)
+                  :resumed-from (other-run state (:run-id v))
+                  v))})))
+
 (defn state-view
-  "A run `state` (`fleur.events`) with navigation attached: into `:steps`,
+  "A run `state` (`fleur.events`) with navigation attached: into `:run` (its
+   outputs, inputs, document and related runs, see `run-view`), `:steps`,
    `:tasks`, and the run's own files (`:files`: run.edn, inputs.json,
-   events.jsonl)."
+   outputs.json, events.jsonl)."
   [state]
   (when state
     (with-meta
@@ -186,7 +323,17 @@
                   (update :tasks keyed-view #(task-view state %)))
         (run-dir-files state)
         (assoc :files (with-meta (run-dir-files state) {`p/nav (fn [_ _ v] (file-view v))})))
-      {`p/nav (fn [_ _ v] v)})))
+      {`p/nav (fn [_ k v] (if (= k :run) (run-view state) v))})))
+
+(defn nav-in
+  "Navigate from `v` (a handle or any view) along the keys `ks`, one
+   `clojure.datafy/nav` step each, as a data browser would:
+
+     (nav-in h [:run :outputs :report])  ; the task that made the report
+
+   nil when a key leads nowhere."
+  [v ks]
+  (reduce (fn [c k] (if (nil? c) (reduced nil) (d/nav c k (get c k)))) (d/datafy v) ks))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Handles
@@ -485,8 +632,7 @@
 (defn inputs
   "The input object a run was started with (its recorded `inputs.json`)."
   [h]
-  (let [f (hist/inputs-file (:workdir h) (:run-id h))]
-    (when (.exists f) (json/read-str (slurp f) :key-fn keyword))))
+  (recorded-inputs (:workdir h) (:run-id h)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; REPL-driven development: find tasks, rerun, retry

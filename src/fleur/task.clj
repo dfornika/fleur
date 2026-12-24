@@ -619,7 +619,8 @@
     (cache/index! (:workdir run) (:session-id run) (:cache-key task) dir)
     (engine/count-task! run :cached)
     (log/task-cached! {:step label :tag (:tag task) :path (:path task) :cache-key (:cache-key task)
-                       :workdir dir :resumed-from (get-in run [:resume-from :name])})
+                       :workdir dir :resumed-from (get-in run [:resume-from :name])
+                       :inputs (file-manifest (input-values tool) (:cache-mode run :standard))})
     (log/task-outputs! {:step label :tag (:tag task) :workdir dir :outputs (file-manifest (:outputs rec))})
     (assoc tool
            :commandLine cmd

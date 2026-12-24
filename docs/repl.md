@@ -58,33 +58,71 @@ Other functions on a handle:
 
 ## The state, and navigating it
 
-The state is the `fleur.events` run state (see that namespace for its
-shape): `:run`, `:counts`, `:workflows`, `:steps`, `:tasks`, `:images` and
-`:warnings`. Navigation goes one level at a time:
-
-- run → `:steps` → a step, which also shows its `:tasks` (scatter jobs and
-  sub-workflow steps included) and, for a sub-workflow, its `:steps`;
-- run → `:tasks` → a task: status, exit code, job id, resources, timings,
-  `:inputs` and `:outputs` (the files it read and wrote: path, size, mtime,
-  checksum), `:usage` (wall/user/sys seconds and max RSS in KiB, measured by
-  GNU time; not for Docker tasks), and `:files` (`.command.sh`, `.command.run`, `.command.out`,
-  `.command.err`, `.command.log`, `.task.edn`, `.outputs.edn`, `out/`);
-- a file → its contents (text, at most 256 KiB); a directory → its entries;
-- a task input → **the task that produced it** (else the file's contents),
-  so you can walk a result back through the workflow;
-- run → `:files` → `run.edn`, `inputs.json`, `events.jsonl`.
-
-In Portal, double-click (or use the nav command on) a value to navigate. By
-hand it is `(d/nav coll k (get coll k))`:
+`@h` is the run's state as plain data: `:run`, `:counts`, `:workflows`,
+`:steps`, `:tasks`, `:images` and `:warnings` (the `fleur.events` namespace
+describes its shape). What makes it useful is that its parts are linked. In
+Portal, double-click a value to follow it. In code, `api/nav-in` follows one key
+after another:
 
 ```clojure
-(defn nav-in [v ks] (reduce (fn [c k] (d/nav c k (get c k))) v ks))
+(api/nav-in h [:run :outputs :report])                ; the task that made the report
+(api/nav-in h [:run :outputs :report :inputs 0])      ; the task that made its first input
+(api/nav-in h [:run :outputs :report :source :run])   ; the CWL file of its tool
+```
 
-(def step (nav-in @h [:steps "stats"]))
-(:scatter step)                                  ;=> {:n 4 :done 4 ...}
-(def dir (first (keys (:tasks step))))
-(nav-in step [:tasks dir :files :command.sh])    ; the script that ran
-(nav-in step [:tasks dir :files :command.err])   ; its stderr
+### Trace a result
+
+| from | to |
+|---|---|
+| a File in `:run` → `:outputs` | the task that made it |
+| an entry in a task's `:inputs` | the task that made it, also named by the entry's `:from`; else its contents |
+| `:read-by` of an entry in a task's `:outputs` | the tasks that read the file |
+| the `:path` of any of these | the file's contents |
+
+This works for resumed runs too, and for outputs published with `:outdir`.
+
+### Look into a task or step
+
+| from | to |
+|---|---|
+| `:steps` → a step | its `:tasks` (scatter jobs and sub-workflow steps included) and, for a sub-workflow, its `:steps` |
+| `:tasks` → a task | its status, exit code, resources, timings, `:usage` (time, CPU and memory; not for Docker tasks), and everything below |
+| a task's `:files` | its script, logs, `.task.edn` and `out/` |
+| a task's `:step` | the step that ran it |
+| `:source` of a step or task | `:step`, its definition in the workflow; `:workflow` and `:run`, which lead to the workflow's and the tool's CWL files |
+| `:resumed-from` of a cached task | the task that really ran, in the earlier run |
+
+`:source` shows the CWL files as they are now, so if you edited one since the
+run, you see the edited version.
+
+### Move between runs
+
+In `:run`, `:resumed-from` leads to the run this one resumed and `:reruns` to
+the runs that resumed it. `:document` leads to the workflow's CWL file, and
+`:inputs` shows what the run was started with.
+
+### Files open as data
+
+| file | shows as |
+|---|---|
+| JSON, JSON Lines, EDN, YAML, CWL | data |
+| CSV, TSV | a vector of maps by column name, or of rows if there is no header |
+| other text, also gzipped | text, up to 256K characters |
+| a binary file | its path and size |
+| a directory | its entries |
+
+For the text of a data file, use `(api/file-text path)`. Files over 8 MiB are
+always shown as text.
+
+For example, everything that went into a final report:
+
+```clojure
+(def report (api/nav-in h [:run :outputs :report]))
+(map :from (:inputs report))
+;=> ("stats/0 (sampleA)" "stats/1 (sampleB)" "stats/2 (sampleC)" "stats/3 (sampleD)")
+(first (api/nav-in report [:outputs 0]))              ; the first row of the report
+;=> {"id" "sampleA", "layout" "paired", "reads" "3000", …}
+(api/nav-in report [:inputs 2 :files :command.err])   ; sampleC's stderr
 ```
 
 ## Past runs

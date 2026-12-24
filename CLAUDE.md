@@ -101,7 +101,8 @@ The codebase is organized into these namespaces:
   one lock. The state (run, counts, workflows/steps by path with scatter
   progress, tasks by work dir with status/exit/job id/queue state, images,
   warnings) uses only event timestamps, so `replay` of the file rebuilds the
-  exact live state. Tasks carry provenance: `:inputs` (from `task-start`)
+  exact live state. Tasks carry provenance: `:inputs` (from `task-start`,
+  or `task-cached` for a reused task)
   and `:outputs` (the `task-outputs` event after binding, also for cached
   tasks) as `fleur.task/file-manifest` entries (param, path, size, mtime,
   checksum), and `:usage` (`fleur.workdir/read-usage`: GNU time in
@@ -114,15 +115,25 @@ The codebase is organized into these namespaces:
   metadata, `status`, `result`, `error`, `cancel!` (via the engine's
   `::on-start` callback + `engine/cancel-run!`; run status `:cancelled`),
   `live` (an atom for Portal). Inputs: a map, a job file, or CLI input flags.
-  `state-view`/`step-view`/`task-view`/`file-view` attach `nav`: run →
-  steps/tasks → work-dir files → contents (capped), task input → producing
-  task. `runs`/`load-run` (replayed history), `events`/`states`/`state-at`.
+  `state-view`/`run-view`/`step-view`/`task-view`/`file-view` attach `nav`
+  (every link is listed in `docs/repl.md`): run → steps/tasks → work-dir
+  files → contents; final output or task input → producing task, task
+  output → readers (`links`, memoized for the last state; published outputs
+  are matched by name + checksum); step/task → CWL source; run ↔
+  resumed-from/reruns. `nav-in` follows keys. Views add keys only once
+  navigated into, so `@h` stays equal to the plain state (plus `:files`). `runs`/`load-run` (replayed history), `events`/`states`/`state-at`.
   6b: `tasks`/`task`/`failed` (step globs via `fleur.config/step-matches?`),
   `shell-cmd`, `rerun!` (handle `:spec` {:doc :inputs :opts} — past runs from
   `run.edn`/`inputs.json` — resumed from the run; `:from` →
   `:fleur.engine/force` step globs skip the cache lookup in `fleur.task`;
   `:steps` step-setting overrides; `:inputs` merged), `retry!` (task view
   meta `::run` → the JVM's handle registry or `load-run`).
+- `fleur.files`: files as values for navigation (`view`): JSON/JSONL/EDN/
+  YAML/CWL/CSV/TSV parsed (up to 8 MiB, else text), text (also `.gz`) capped,
+  binaries described, directories as navigable maps.
+- `fleur.source`: `find-source`, where a step/task path is defined: walks the
+  raw YAML on disk now (steps as map or list, `$graph`, inline tools, URLs via
+  the `fleur.remote` copy); nil when it cannot tell.
 - `fleur.protocol` / `fleur.server`: the run control protocol (see
   `docs/protocol.md`). JSON-RPC 2.0, one JSON object per line, over a Unix
   socket per run (`.fleur/runs/<id>/control.sock`, or `$TMPDIR/fleur-<id>.sock`

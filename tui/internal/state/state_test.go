@@ -261,3 +261,21 @@ func TestUpcomingSteps(t *testing.T) {
 		t.Errorf("progress %d/%d, want 0/5", done, total)
 	}
 }
+
+func TestCachedTaskLinks(t *testing.T) {
+	f := func(p string) []any { return []any{map[string]any{"param": "x", "class": "File", "path": p}} }
+	var evs []fleur.Event
+	add := func(name string, d map[string]any) {
+		evs = append(evs, fleur.Event{Seq: int64(len(evs) + 1), T: 1, Event: name, Data: d})
+	}
+	add("task-cached", map[string]any{"workdir": "/w/a", "step": "a"})
+	add("task-outputs", map[string]any{"workdir": "/w/a", "outputs": f("/w/a/out/x")})
+	add("task-cached", map[string]any{"workdir": "/w/b", "step": "b", "inputs": f("/w/a/out/x")})
+	s := Fold(evs)
+	if len(s.Tasks["/w/b"].Inputs) != 1 || s.producers["/w/a/out/x"] != "/w/a" {
+		t.Errorf("cached task's inputs not linked: %+v", s.Tasks["/w/b"])
+	}
+	if c := s.consumers["/w/a/out/x"]; len(c) != 1 || c[0] != "/w/b" {
+		t.Errorf("consumers = %v", c)
+	}
+}
