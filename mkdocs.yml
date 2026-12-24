@@ -1,0 +1,92 @@
+# The documentation site, built with Zensical (which reads mkdocs.yml).
+# Preview it with:
+#   uv run --no-project --with-requirements requirements-docs.txt zensical serve
+site_name: Fleur
+site_description: A Common Workflow Language runner for laptops and SLURM clusters
+site_url: https://dfornika.github.io/fleur/
+repo_url: https://github.com/dfornika/fleur
+repo_name: dfornika/fleur
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  logo: assets/flower-white.svg
+  favicon: assets/flower.svg
+  font: false          # system fonts: nothing is fetched from Google
+  icon:
+    repo: fontawesome/brands/github
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle: {icon: material/weather-night, name: Switch to dark}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle: {icon: material/weather-sunny, name: Switch to light}
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+    - toc.follow
+
+extra_css: [assets/fleur.css]
+
+plugins:
+  - search
+
+exclude_docs: |
+  /ROADMAP.md
+  /cwl-v1.2/
+  /dev-setup/
+
+validation:
+  links:
+    anchors: warn
+    unrecognized_links: warn
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc: {permalink: true}
+  - pymdownx.details
+  - pymdownx.highlight: {anchor_linenums: true}
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.tabbed: {alternate_style: true}
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+
+nav:
+  - Home: index.md
+  - Get started:
+      - Install: install.md
+      - Your first workflow: tutorial.md
+      - Example pipelines: examples.md
+      - Coming from Nextflow: nextflow.md
+  - Guides:
+      - Giving a workflow its inputs: inputs.md
+      - Resume and rerun: resume.md
+      - Watching a run: tui.md
+      - Containers: containers.md
+      - SLURM clusters: slurm.md
+      - Task tags: tags.md
+      - When a task fails: debugging.md
+  - Reference:
+      - Command line: cli.md
+      - Configuration: config.md
+      - Work directory: workdir.md
+      - CWL support: cwl-support.md
+  - Clojure and tooling:
+      - Runs from the REPL: repl.md
+      - Control protocol: protocol.md

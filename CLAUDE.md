@@ -470,6 +470,17 @@ dockerd >/tmp/dockerd.log 2>&1 &   # if no daemon is running
 docker pull busybox:latest
 ```
 
+### Documentation site
+`docs/` is the user documentation, built into a site with Zensical (pinned in
+`requirements-docs.txt`; it reads `mkdocs.yml`, whose `nav` lists the pages).
+Preview: `uv run --no-project --with-requirements requirements-docs.txt
+zensical serve`; check: `zensical build --strict` (broken links fail; CI does
+this in `.github/workflows/docs.yml`, which also publishes `main` to GitHub
+Pages). `ROADMAP.md`, `cwl-v1.2/` and `dev-setup/` are excluded. Update the
+pages with the behaviour they describe: a new CLI option goes in
+`docs/cli.md`. The screenshots `docs/assets/tui-{dark,light}.png` come from
+`tui/cmd/snapshot`. Links to files outside `docs/` must be full GitHub URLs.
+
 ### CWL conformance suite
 `scripts/conformance.sh` runs the official CWL v1.2 conformance tests (via
 `cwltest`, `pip install cwltest`) against the uberjar and prints a per-tag pass

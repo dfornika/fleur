@@ -1,0 +1,30 @@
+/* Fleur's colours, after the terminal view: slate, orange, green. */
+:root {
+  --md-primary-fg-color: #2b303b;
+  --md-primary-fg-color--light: #3b4252;
+  --md-primary-fg-color--dark: #20242d;
+  --md-primary-bg-color: #fff;
+  --md-primary-bg-color--light: #ffffffb3;
+}
+[data-md-color-scheme="default"] {
+  --md-accent-fg-color: #b45309;
+  --md-typeset-a-color: #a34a07;
+}
+[data-md-color-scheme="slate"] {
+  --md-hue: 220;
+  --md-accent-fg-color: #ffb454;
+  --md-typeset-a-color: #ffb454;
+}
+.md-typeset h1 { font-weight: 700; color: var(--md-default-fg-color); letter-spacing: -.01em; }
+.md-typeset h2 { font-weight: 650; }
+.md-typeset table:not([class]) { font-size: .7rem; }
+
+/* front page */
+.hero { padding: 1.2rem 0 .4rem; }
+.md-typeset .hero h1 { font-size: 2.3rem; line-height: 1.15; margin: 0 0 .7rem; max-width: 22ch; }
+.md-typeset .hero p { font-size: .95rem; max-width: 40rem; }
+.md-typeset .hero .md-button { margin: .2rem .5rem .2rem 0; }
+.md-typeset .md-button--primary { background: #b45309; border-color: #b45309; color: #fff; }
+.md-typeset img.shot {
+  border-radius: .4rem; box-shadow: 0 .3rem 1.4rem #0004; width: 100%;
+}
