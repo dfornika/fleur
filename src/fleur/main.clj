@@ -22,6 +22,7 @@
             [fleur.inputs :as inputs]
             [fleur.log :as log]
             [fleur.process :as process]
+            [fleur.report :as report]
             [fleur.staging :as stg]
             [fleur.workdir :as wd])
   (:gen-class))
@@ -68,6 +69,9 @@
    [nil  "--make-template" "Print a job-file template (YAML) for the document and exit"]
    [nil  "--make-samplesheet INPUT" "Print a samplesheet header (CSV) for a record or record-array input and exit"]
    [nil  "--log-file PATH" "Write a detailed EDN run log to PATH"]
+   [nil  "--report FILE" "Write an HTML report of the run to FILE (.html). Without a document: of a past run, the last one or --run"
+    :validate [#(re-find #"(?i)\.html?$" %) "must end in .html"]]
+   [nil  "--run RUN" "With --report and no document: the run to report on (a run name or id in the work dir)"]
    [nil  "--outputs FILE" "Write the output object (JSON) to FILE instead of stdout"]
    [nil  "--progress" "Live progress display on stderr even when not detected as a terminal"]
    [nil  "--no-progress" "Plain log lines on stderr instead of the live progress display"]
@@ -318,6 +322,11 @@
 
 (declare -main)
 
+(def ^:private ^:dynamic *rerun-report*
+  "The `--report` given with `--rerun`: it wins over the one in the recorded
+   command line, whose report would otherwise be overwritten."
+  nil)
+
 (defn- rerun!
   "`--rerun RUN`: find RUN in the work dir and run its command line again
    (`rerun-args`), from the directory it was started in."
@@ -333,7 +342,30 @@
       (and (:cwd rec) (not= (:cwd rec) here))
       (exit-error! 2 (str "run " (:name rec) " was started in " (:cwd rec)
                           "; rerun it from there (its paths may be relative to it)"))
-      :else (apply -main (rerun-args args rec)))))
+      :else (binding [*rerun-report* (:report options)]
+              (apply -main (rerun-args args rec))))))
+
+(defn- write-report!
+  "`--report FILE`: the report of run `ref` (nil = the last) of `workdir`. The
+   path goes to stderr, as stdout is for the output object."
+  [workdir ref file]
+  (let [rec (or (history/find-run workdir ref)
+                (throw (ex-info (if ref
+                                  (str "no run " (pr-str ref) " in " workdir)
+                                  (str "no runs in " workdir))
+                                {})))
+        path (report/write! workdir rec file)]
+    (binding [*out* *err*] (println (str "report of " (:name rec) ": " path)))))
+
+(defn- report-after-run!
+  "Write the report asked for with `--report`, whatever the run's outcome. A
+   problem doing so is only a warning: it must not change that outcome."
+  [options run]
+  (when (and (:report options) run)
+    (try (write-report! (:workdir run) (:session-id run) (:report options))
+         (catch Exception e
+           (binding [*out* *err*]
+             (println (str "cwl-runner: warning: could not write the report: " (ex-message e))))))))
 
 (defn -main [& args]
   (let [{:keys [options errors summary cwl-file job-file input-args]} (split-args args)]
@@ -355,6 +387,11 @@
         (System/exit 0)
         (catch clojure.lang.ExceptionInfo e
           (exit-error! 2 (ex-message e))))
+      (and (:report options) (nil? cwl-file))
+      (try (write-report! (cli-workdir options (effective-config options)) (:run options) (:report options))
+           (System/exit 0)
+           (catch Exception e (exit-error! 2 (ex-message e))))
+      (:run options)     (exit-error! 2 "--run goes with --report, without a document")
       (nil? cwl-file)    (binding [*out* *err*]
                            (println "error: no CWL document given\n")
                            (println (usage summary))
@@ -372,6 +409,7 @@
                               (exit-error! 2 (str (ex-message e) "\n(see: cwl-runner " cwl-file " --help)"))))
             [options late-errors] (with-late-options options (:fleur-args first-pass))
             _ (when (seq late-errors) (exit-error! 2 (str/join "\n" late-errors)))
+            options (cond-> options *rerun-report* (assoc :report *rerun-report*))
             _ (cond
                 (:help? first-pass)
                 (do (println (inputs/help-text doc cwl-file)) (System/exit 0))
@@ -425,10 +463,12 @@
           (let [result (run-document cwl-file job-file opts job)]
             (log/shutdown!)                     ; flush stderr/file before the result
             (let [run (deref started 0 nil)]
-              (emit-outputs! options (:workdir run) (:session-id run) (output-json result)))
+              (emit-outputs! options (:workdir run) (:session-id run) (output-json result))
+              (report-after-run! options run))
             (flush)
             (System/exit 0))
           (catch Throwable e
             (binding [*out* *err*] (println "cwl-runner error:" (.getMessage e)))
             (log/shutdown!)
+            (report-after-run! options (deref started 0 nil))
             (System/exit 1)))))))

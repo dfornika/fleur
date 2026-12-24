@@ -143,6 +143,9 @@ sacct -j 4711 -o JobID,State,ExitCode,MaxRSS,Elapsed
 `--log-file run.edn` writes a detailed log: every command, job id, state
 change and retry. `-v` shows commands on stderr.
 
+To see how much of the memory and cores you asked for each step really used,
+make a [report](report.md) of the run.
+
 ## Troubleshooting
 
 - **Jobs fail immediately, or `.exitcode` "did not appear"**: the work

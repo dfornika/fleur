@@ -128,6 +128,15 @@ The codebase is organized into these namespaces:
   `:fleur.engine/force` step globs skip the cache lookup in `fleur.task`;
   `:steps` step-setting overrides; `:inputs` merged), `retry!` (task view
   meta `::run` → the JVM's handle registry or `load-run`).
+- `fleur.report`: a run as one self-contained HTML file (`docs/report.md`;
+  CLI `--report FILE`, with `--run RUN` for a past run; `api/report!`).
+  `report-data` turns recorded events into plain data (times in ms since the
+  run started; `:submit`/`:run`/`:end` separate waiting from running; failed
+  tasks' stderr comes from the `tool-failed` events), `html` embeds it as JSON
+  in `resources/fleur/report.html`, whose script draws the page. The page
+  loads nothing from the network, and inserts text from the run only as text
+  nodes. Written after success and failure alike; a problem writing it is a
+  warning.
 - `fleur.files`: files as values for navigation (`view`): JSON/JSONL/EDN/
   YAML/CWL/CSV/TSV parsed (up to 8 MiB, else text), text (also `.gz`) capped,
   binaries described, directories as navigable maps.

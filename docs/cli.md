@@ -30,6 +30,13 @@ current directory.
 
 See [Resume and rerun](resume.md).
 
+## Reports
+
+| option | |
+|---|---|
+| `--report FILE` | write an [HTML report](report.md) of the run to `FILE`, which must end in `.html` |
+| `--run RUN` | with `--report` and no document, report on this past run (default: the last one) |
+
 ## Where and how tasks run
 
 | option | |

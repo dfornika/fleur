@@ -5,6 +5,8 @@ pipelines on your laptop or a SLURM cluster.
 
 - **See what's happening.** A live view of every step and task, with logs,
   files and time left.
+- **Share the results.** One HTML file reports what ran, for how long, and
+  with how much CPU and memory.
 - **Recover from failures.** Fix the problem and resume; finished work is
   reused.
 - **Skip the job file.** Start from a samplesheet, a file pattern or plain
