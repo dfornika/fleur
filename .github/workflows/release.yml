@@ -1,0 +1,69 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 (matching resources/fleur/version.txt) publishes
+# a release. A pull request that touches the packaging only builds and tests it.
+on:
+  push:
+    tags: [ 'v*' ]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package.sh
+      - scripts/smoke-release.sh
+      - bin/cwl-runner
+      - build.clj
+      - deps.edn
+      - resources/fleur/version.txt
+      - tui/go.mod
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag matches the version
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "v$(cat resources/fleur/version.txt)"
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tui/go.mod
+          cache-dependency-path: tui/go.sum
+      - name: Install Clojure CLI
+        run: curl -sL https://download.clojure.org/install/linux-install.sh | sudo bash
+      - name: Test
+        if: github.ref_type == 'tag'
+        run: |
+          clojure -X:test
+          cd tui && go test ./...
+      - name: Build the archives
+        run: scripts/package.sh
+      - name: Install one and run the demo
+        run: scripts/smoke-release.sh dist/fleur-linux-amd64.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/*
+          retention-days: 7
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Fleur ${GITHUB_REF_NAME#v}"

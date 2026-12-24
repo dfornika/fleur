@@ -26,7 +26,10 @@
             [fleur.workdir :as wd])
   (:gen-class))
 
-(def version "0.1.0")
+(def version
+  "From `resources/fleur/version.txt`, which `build.clj` and
+   `scripts/package.sh` read too."
+  (str/trim (slurp (io/resource "fleur/version.txt"))))
 
 (def ^:private cli-options
   [["-o" "--outdir DIR" "Publish the final outputs into DIR (default: leave them in the work dir)"]

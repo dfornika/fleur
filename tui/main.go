@@ -19,9 +19,13 @@ import (
 	"github.com/dfornika/fleur/tui/internal/ui"
 )
 
+// version is set when a release is built (scripts/package.sh).
+var version = "dev"
+
 func main() {
 	workdir := flag.String("w", defaultWorkdir(), "Fleur work directory (default $FLEUR_WORKDIR, else ./work)")
 	list := flag.Bool("l", false, "list the runs in the work directory and exit")
+	showVersion := flag.Bool("version", false, "show the version and exit")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: fleur-tui [-w WORKDIR] [-l] [RUN]\n\n"+
 			"Follow a running Fleur run live, or replay a finished one.\n"+
@@ -29,6 +33,11 @@ func main() {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Println("fleur-tui", version)
+		return
+	}
 
 	if *list {
 		runs, err := fleur.Runs(*workdir)

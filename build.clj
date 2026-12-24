@@ -5,10 +5,11 @@
 
    producing target/cwl-runner-<version>-standalone.jar (main class
    fleur.main). See https://clojure.org/guides/tools_build."
-  (:require [clojure.tools.build.api :as b]))
+  (:require [clojure.string :as str]
+            [clojure.tools.build.api :as b]))
 
 (def lib 'fleur/cwl-runner)
-(def version "0.1.0")
+(def version (str/trim (slurp "resources/fleur/version.txt")))
 (def main 'fleur.main)
 (def class-dir "target/classes")
 (def uber-file (format "target/%s-%s-standalone.jar" (name lib) version))
