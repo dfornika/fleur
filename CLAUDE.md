@@ -332,7 +332,7 @@ clojure -T:build uber      # -> target/cwl-runner-<version>-standalone.jar
 ```
 Run it directly, or via the wrapper in `bin/cwl-runner` (put it on your PATH):
 ```bash
-java -jar target/cwl-runner-0.1.0-standalone.jar <document.cwl> [<job.json|job.yml>]
+java -jar target/cwl-runner-<version>-standalone.jar <document.cwl> [<job.json|job.yml>]
 
 ln -s "$(pwd)/bin/cwl-runner" ~/.local/bin/cwl-runner
 cwl-runner resources/linear_math.cwl job.json > out.json   # the outputs as JSON
