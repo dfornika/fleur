@@ -1,13 +1,13 @@
 # Example pipelines
 
 The repository's
-[`workflows/`](https://github.com/dfornika/fleur/tree/main/workflows)
+[`workflows/`](https://github.com/fleur-cwl/fleur/tree/main/workflows)
 directory has complete pipelines with small test data. A release includes only
 the demo, so get the rest from the repository, and run these commands from its
 top directory:
 
 ```bash
-git clone https://github.com/dfornika/fleur.git
+git clone https://github.com/fleur-cwl/fleur.git
 cd fleur
 ```
 
@@ -34,7 +34,7 @@ fleur run workflows/demo/demo.cwl --n 24 --min-secs 5 --max-secs 30
 ```
 
 With `--fail-rate 0.1`, about a tenth of the samples break. The
-[demo's README](https://github.com/dfornika/fleur/tree/main/workflows/demo)
+[demo's README](https://github.com/fleur-cwl/fleur/tree/main/workflows/demo)
 lists all its settings.
 
 ## read-qc
@@ -83,6 +83,6 @@ fleur run --container-engine apptainer --outdir out \
 Every step is a tool from
 [bio-cwl-tools](https://github.com/common-workflow-library/bio-cwl-tools),
 referenced by URL. See its
-[README](https://github.com/dfornika/fleur/tree/main/workflows/remote-variant-calling)
+[README](https://github.com/fleur-cwl/fleur/tree/main/workflows/remote-variant-calling)
 for the command, and [Tools from a URL](cwl-support.md#tools-from-a-url) for
 how that works.

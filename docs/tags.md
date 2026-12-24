@@ -22,7 +22,7 @@ expression, like `valueFrom`:
 
 ```yaml
 $namespaces:
-  fleur: https://github.com/dfornika/fleur#
+  fleur: https://github.com/fleur-cwl/fleur#
 
 steps:
   align:
@@ -32,6 +32,9 @@ steps:
     in: {sample: samples, reference: index/reference}
     out: [bam]
 ```
+
+Workflows that declare the earlier URI, `https://github.com/dfornika/fleur#`,
+keep working.
 
 - **On a step**, the expression sees the step's input object, as `when` does,
   and is evaluated per scatter job. Every task the step runs gets the tag,

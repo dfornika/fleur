@@ -6,7 +6,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 
-	"github.com/dfornika/fleur/tui/internal/state"
+	"github.com/fleur-cwl/fleur/tui/internal/state"
 )
 
 // palette is the theme's colours for one terminal background. They are

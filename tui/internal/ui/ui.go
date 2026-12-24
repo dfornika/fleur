@@ -14,8 +14,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/dfornika/fleur/tui/internal/fleur"
-	"github.com/dfornika/fleur/tui/internal/state"
+	"github.com/fleur-cwl/fleur/tui/internal/fleur"
+	"github.com/fleur-cwl/fleur/tui/internal/state"
 )
 
 // Model is the cockpit's state. Create it with New.

@@ -17,7 +17,7 @@ doc: |
   flags.
 
 $namespaces:
-  fleur: https://github.com/dfornika/fleur#
+  fleur: https://github.com/fleur-cwl/fleur#
 
 requirements:
   ScatterFeatureRequirement: {}

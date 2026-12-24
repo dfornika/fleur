@@ -3,8 +3,8 @@ package ui
 import (
 	"time"
 
-	"github.com/dfornika/fleur/tui/internal/fleur"
-	"github.com/dfornika/fleur/tui/internal/state"
+	"github.com/fleur-cwl/fleur/tui/internal/fleur"
+	"github.com/fleur-cwl/fleur/tui/internal/state"
 )
 
 // SnapshotOptions describe one rendered frame (for docs and screenshots).

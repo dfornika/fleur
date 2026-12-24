@@ -144,8 +144,14 @@
 
 (def fleur-namespace
   "The namespace URI of Fleur's CWL extension fields (`$namespaces: {fleur:
-   https://github.com/dfornika/fleur#}`), e.g. `fleur:tag` on a step."
-  "https://github.com/dfornika/fleur#")
+   https://github.com/fleur-cwl/fleur#}`), e.g. `fleur:tag` on a step."
+  "https://github.com/fleur-cwl/fleur#")
+
+(def ^:private fleur-namespaces
+  "Every namespace URI accepted for Fleur's extension fields: the current one,
+   and the one used before the repository moved, which existing workflows
+   declare."
+  [fleur-namespace "https://github.com/dfornika/fleur#"])
 
 (defn- fleur-extensions
   "A cwljava object's extension fields in Fleur's namespace, as `:fleur/<name>`
@@ -154,8 +160,8 @@
   (into {}
         (keep (fn [[k v]]
                 (let [k (str k)]
-                  (when (.startsWith k fleur-namespace)
-                    [(keyword "fleur" (subs k (count fleur-namespace))) (java->clj v)]))))
+                  (when-let [ns-uri (some #(when (str/starts-with? k %) %) fleur-namespaces)]
+                    [(keyword "fleur" (subs k (count ns-uri))) (java->clj v)]))))
         (some-> (:extensionFields b) (as-> m (when (instance? java.util.Map m) m)))))
 
 (defn- bean->clj

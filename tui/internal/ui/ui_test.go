@@ -15,8 +15,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/dfornika/fleur/tui/internal/fleur"
-	"github.com/dfornika/fleur/tui/internal/state"
+	"github.com/fleur-cwl/fleur/tui/internal/fleur"
+	"github.com/fleur-cwl/fleur/tui/internal/state"
 )
 
 var ansiRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)

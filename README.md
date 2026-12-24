@@ -24,13 +24,13 @@ On Linux with Java 21 or newer (on ARM, use `arm64` in place of `amd64`):
 
 ```bash
 mkdir -p ~/.local/share/fleur ~/.local/bin
-curl -fL https://github.com/dfornika/fleur/releases/latest/download/fleur-linux-amd64.tar.gz |
+curl -fL https://github.com/fleur-cwl/fleur/releases/latest/download/fleur-linux-amd64.tar.gz |
   tar -xz -C ~/.local/share/fleur --strip-components=1
 ln -sf ~/.local/share/fleur/bin/* ~/.local/bin/
 fleur run ~/.local/share/fleur/workflows/demo/demo.cwl --n 8 --min-secs 1 --max-secs 5
 ```
 
-[Install](https://dfornika.github.io/fleur/install/) has more, including
+[Install](https://fleur-cwl.github.io/fleur/install/) has more, including
 building from source.
 
 ## Documentation

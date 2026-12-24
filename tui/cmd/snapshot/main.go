@@ -20,9 +20,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dfornika/fleur/tui/internal/fleur"
-	"github.com/dfornika/fleur/tui/internal/state"
-	"github.com/dfornika/fleur/tui/internal/ui"
+	"github.com/fleur-cwl/fleur/tui/internal/fleur"
+	"github.com/fleur-cwl/fleur/tui/internal/state"
+	"github.com/fleur-cwl/fleur/tui/internal/ui"
 )
 
 var palette = []string{"#1d1f21", "#cc6666", "#7fb069", "#e6b450", "#6699cc", "#b294bb", "#5fb3b3", "#c5c8c6",

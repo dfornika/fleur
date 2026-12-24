@@ -14,7 +14,7 @@ doc: |
   tasks is tagged "<sample> <region>". `metrics` runs beside `call`.
 
 $namespaces:
-  fleur: https://github.com/dfornika/fleur#
+  fleur: https://github.com/fleur-cwl/fleur#
 
 requirements:
   InlineJavascriptRequirement: {}
