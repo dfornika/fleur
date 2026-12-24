@@ -78,7 +78,7 @@ Then run it from anywhere — the job file's relative paths resolve against the
 job file's own directory (cwltool behavior), e.g. from the repo root:
 
 ```bash
-java -jar target/cwl-runner-0.1.0-standalone.jar \
+fleur run \
   workflows/gene-detection/gene-detection.cwl \
   workflows/gene-detection/gene-detection-job.yml
 ```
@@ -88,7 +88,7 @@ you can capture the result and watch progress at the same time. Add
 `--log-file run.edn` for a detailed structured log:
 
 ```bash
-java -jar target/cwl-runner-0.1.0-standalone.jar --log-file run.edn \
+fleur run --log-file run.edn \
   workflows/gene-detection/gene-detection.cwl \
   workflows/gene-detection/gene-detection-job.yml > out.json
 ```
