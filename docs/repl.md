@@ -52,6 +52,7 @@ Other functions on a handle:
 | `(api/done? h)` | finished, whatever the outcome |
 | `(api/result h)` / `(api/result h ms)` | the output object; throws on failure |
 | `(api/error h)` | the exception a finished run failed with |
+| `(api/report! h "run.html")` | write an [HTML report](report.md) of the run |
 | `(api/cancel! h)` | kill in-flight tasks, start nothing new; ends `:cancelled` |
 | `(api/live h)` | an atom that tracks the state (Portal watches atoms) |
 | `(api/inputs h)` | the input object the run started with (`inputs.json`) |

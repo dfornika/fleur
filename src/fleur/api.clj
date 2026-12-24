@@ -43,6 +43,7 @@
             [fleur.inputs :as in]
             [fleur.log :as log]
             [fleur.process :as process]
+            [fleur.report :as report]
             [fleur.source :as source]
             [fleur.workdir :as wd])
   (:import [java.io File]
@@ -628,6 +629,12 @@
                 (instance? java.time.Instant at) #(<= (:t %) (.toEpochMilli ^java.time.Instant at))
                 :else (throw (ex-info "state-at: expected an event number or a time" {:at at})))]
     (state-view (events/reduce-events (take-while keep? evs)))))
+
+(defn report!
+  "Write an HTML report of a run (`fleur.report`) to `file`; returns its path.
+   A run that is still going is reported as it stands."
+  [h file]
+  (report/write! (:workdir h) (hist/read-run (:workdir h) (:run-id h)) file))
 
 (defn inputs
   "The input object a run was started with (its recorded `inputs.json`)."

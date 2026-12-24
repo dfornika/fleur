@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --ring: rgba(11,11,11,.10); --wash: rgba(11,11,11,.045);
+  --ran: #257de0; --track: #cce3fd; --quiet: #a3a3a3;
+  --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+  --petal: #e8973a; --heart: #5d4a3a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --ring: rgba(255,255,255,.10); --wash: rgba(255,255,255,.06);
+    --ran: #338ced; --track: #0e3d7e; --quiet: #747474;
+    --petal: #ffb454; --heart: #2b303b;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 28px 24px 64px; }
+h1 { font-size: 26px; line-height: 1.25; margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+h2 { font-size: 17px; margin: 0 0 2px; font-weight: 650; }
+p { margin: 0; }
+code, pre, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 12.5px; }
+.sub { color: var(--ink2); }
+header { display: flex; gap: 14px; align-items: flex-start; margin-bottom: 22px; }
+header svg { width: 38px; height: 38px; flex: none; margin-top: 2px; }
+header .sub { margin-top: 4px; }
+.status { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.status i { font-style: normal; font-weight: 700; width: 1em; text-align: center; }
+.succeeded i, .done i { color: var(--good); } .failed i { color: var(--critical); }
+.retried i { color: var(--serious); } .running i { color: var(--ran); }
+.card { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 18px 20px; margin-bottom: 18px; }
+.card > .sub { margin-bottom: 14px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.tile { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 13px 16px; }
+.tile b { display: block; font-size: 24px; line-height: 1.3; font-weight: 600; }
+.tile span { display: block; color: var(--ink2); font-size: 13px; overflow-wrap: anywhere; }
+pre { margin: 8px 0 0; padding: 10px 12px; background: var(--wash); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; }
+.failure + .failure { margin-top: 18px; }
+.failcard { border-left: 4px solid var(--critical); }
+
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 10px; color: var(--ink2); font-size: 13px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 14px; height: 8px; border-radius: 2px; }
+.lane { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 12px; align-items: center; }
+.lane + .lane { border-top: 1px solid var(--grid); }
+.lane .name { padding: 5px 0; overflow-wrap: anywhere; line-height: 1.35; }
+.lane .name small { display: block; color: var(--ink2); font-size: 12px; }
+.lane svg { display: block; width: 100%; overflow: visible; }
+.axis text { fill: var(--ink2); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.gridline { stroke: var(--grid); stroke-width: 1; }
+.span { stroke: var(--axis); stroke-width: 1; }
+rect.t { cursor: pointer; }
+rect.t:hover, rect.t.on { filter: brightness(1.18); stroke: var(--ink); stroke-width: 1; }
+#tip { position: fixed; z-index: 9; pointer-events: none; background: var(--surface); border: 1px solid var(--ring); box-shadow: 0 4px 18px rgba(0,0,0,.18); border-radius: 8px; padding: 8px 11px; font-size: 13px; max-width: 340px; display: none; }
+#tip b { font-weight: 650; overflow-wrap: anywhere; } #tip table { border-spacing: 0; margin-top: 3px; } #tip td { padding: 0 10px 0 0; font-variant-numeric: tabular-nums; } #tip td:first-child { color: var(--ink2); }
+
+.scroll { overflow-x: auto; }
+table.data { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.data th { text-align: left; color: var(--ink2); font-weight: 500; font-size: 12.5px; padding: 6px 14px 6px 0; border-bottom: 1px solid var(--axis); white-space: nowrap; vertical-align: bottom; }
+.data td { padding: 6px 14px 6px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
+.data .n { text-align: right; white-space: nowrap; }
+.data td:first-child { overflow-wrap: anywhere; min-width: 150px; }
+.data button.sort { all: unset; cursor: pointer; } .data button.sort:hover { color: var(--ink); } .data button.sort:focus-visible, .row:focus-visible { outline: 2px solid var(--ran); outline-offset: 2px; }
+.row { cursor: pointer; } .row:hover td { background: var(--wash); }
+.detail td { background: var(--wash); padding: 10px 14px; }
+.detail dl, .about { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 16px; margin: 0; }
+dt { color: var(--ink2); } dd { margin: 0; overflow-wrap: anywhere; }
+.meter { display: inline-block; vertical-align: middle; width: 90px; height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; margin-right: 8px; }
+.meter i { display: block; height: 100%; background: var(--ran); }
+.used { white-space: nowrap; }
+.flag { color: var(--ink2); font-size: 12px; display: block; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0; }
+.controls input, .controls select, .controls button, .more { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 5px 10px; }
+.controls input { width: 260px; max-width: 100%; } .more { cursor: pointer; margin-top: 12px; }
+footer { color: var(--ink2); font-size: 13px; margin-top: 24px; }
+@media (max-width: 700px) { main { padding: 18px 12px 40px; } .lane { grid-template-columns: 1fr; gap: 0; } .lane .name { padding-bottom: 0; } .axis .name { display: none; } }
+@media print { body { background: #fff; } .controls, .more { display: none; } .card, .tile { break-inside: avoid; } .card.long { break-inside: auto; } pre { max-height: none; } }
+</style>
+</head>
+<body>
+<main id="main"><noscript>This report needs JavaScript to draw itself. It loads nothing from the network.</noscript></main>
+<div id="tip" role="status"></div>
+<script type="application/json" id="data">{{data}}</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const main = document.getElementById("main"), tip = document.getElementById("tip");
+
+// --- helpers: every string from the run goes in as text, never as markup
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  e.append(...kids.flat(9).filter(k => k != null && k !== false));
+  return e;
+}
+function svg(tag, attrs, ...kids) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  e.append(...kids);
+  return e;
+}
+const plural = (n, w) => n.toLocaleString("en") + " " + w + (n === 1 ? "" : "s");
+function dur(s) {
+  if (s == null) return "–";
+  if (s < 0.9995) return Math.round(s * 1000) + "ms";
+  if (s < 59.95) return s.toFixed(1) + "s";
+  s = Math.round(s);
+  const d = Math.floor(s / 86400), h = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60, sec = s % 60;
+  const two = x => String(x).padStart(2, "0");
+  return d ? `${d}d ${two(h)}h` : h ? `${h}h ${two(m)}m` : `${m}m ${two(sec)}s`;
+}
+function mib(x) {
+  if (x == null) return "–";
+  if (x >= 1024 * 1024) return (x / 1048576).toFixed(1) + " TiB";
+  if (x >= 1024) return (x / 1024).toFixed(x >= 10240 ? 0 : 1) + " GiB";
+  return x < 1 ? "<1 MiB" : Math.round(x) + " MiB";
+}
+const bytes = n => n == null ? "" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KiB" : mib(n / 1048576);
+const cores = x => x == null ? "–" : x < 0.095 ? "<0.1" : x.toFixed(1).replace(/\.0$/, "");
+const ICON = {succeeded: "✓", done: "✓", failed: "✗", retried: "↻", cached: "↺", cancelled: "–", skipped: "–", stopped: "–", running: "●", submitted: "○", queued: "○", waiting: "○"};
+// what the events call succeeded and cached reads better as
+const WORD = {succeeded: "completed", cached: "reused"}, word = s => WORD[s] || s;
+const status = (s, text) => el("span", {class: "status " + s}, el("i", {"aria-hidden": "true"}, ICON[s] || ""), text || word(s));
+const why = r => ({oom: "out of memory", timeout: "out of time", "node-fail": "the node failed", "missing-exitcode": "no exit status was written"})[r] || r;
+const ran = t => t.run != null && t.end != null ? (t.end - t.run) / 1000 : null;
+const waited = t => t.run != null ? (t.run - t.submit) / 1000 : t.status === "cached" ? null : t.end != null ? (t.end - t.submit) / 1000 : null;
+const taskName = t => t.label + (t.tag ? ` (${t.tag})` : "");
+const fullDir = t => D.workdir && t.dir && !t.dir.startsWith("/") ? D.workdir + "/" + t.dir : t.dir;
+
+// --- header and tiles
+const date = new Date(D.start);
+main.append(el("header", null,
+  (() => { const s = svg("svg", {viewBox: "0 0 64 64", "aria-hidden": "true"});
+    for (let i = 0; i < 8; i++) s.append(svg("ellipse", {cx: 32, cy: 14.5, rx: 7.2, ry: 12, transform: `rotate(${i * 45} 32 32)`, fill: "var(--petal)"}));
+    s.append(svg("circle", {cx: 32, cy: 32, r: 8.5, fill: "var(--heart)"})); return s; })(),
+  el("div", null,
+    el("h1", null, D.title || D.name),
+    el("p", {class: "sub"}, status(D.status, D.status), " · run ", el("b", null, D.name), " · ",
+      date.toLocaleString(undefined, {dateStyle: "long", timeStyle: "short"}),
+      D["resumed-from"] ? " · resumed from " + D["resumed-from"] : ""))));
+
+const C = D.counts || {}, nExec = C["tasks-executed"] || 0, nCached = C["tasks-cached"] || 0;
+const extra = [nCached && nCached.toLocaleString("en") + " reused", C["tasks-failed"] && C["tasks-failed"] + " failed", C.retries && plural(C.retries, "retry").replace("retrys", "retries")].filter(Boolean);
+const tile = (label, value, note) => el("div", {class: "tile"}, el("span", null, label), el("b", null, value), note && el("span", null, note));
+main.append(el("div", {class: "tiles"},
+  tile(D.status === "running" ? "Running for" : "Duration", dur(D.msecs / 1000)),
+  tile("Tasks completed", nExec.toLocaleString("en"), extra.join(" · ")),
+  D["at-once"] ? tile("Most tasks at once", D["at-once"].toLocaleString("en")) : null,
+  D.cpu != null ? tile("CPU time used", dur(D.cpu), D.reserved > 0 ? `${Math.round(100 * D.cpu / D.reserved)}% of the ${dur(D.reserved)} reserved` : "") : null,
+  D.peak ? tile("Highest memory", mib(D.peak.rss), D.peak.label + (D.peak.tag ? ` (${D.peak.tag})` : "")) : null));
+
+// --- failures
+const failed = D.tasks.filter(t => t.status === "failed");
+if (failed.length || (D.status === "failed" && D.error)) {
+  main.append(el("section", {class: "card failcard"},
+    el("h2", null, failed.length > 1 ? plural(failed.length, "task") + " failed" : "What went wrong"),
+    failed.slice(0, 20).map(t => el("div", {class: "failure"},
+      el("p", null, el("b", null, taskName(t)), " failed",
+        t.reason ? ` (${why(t.reason)}` + (t.exit != null ? `, exit ${t.exit})` : ")") : t.exit != null ? ` with exit status ${t.exit}` : ""),
+      el("p", {class: "sub mono"}, fullDir(t)),
+      t.error && el("pre", null, t.error))),
+    failed.length > 20 && el("p", {class: "sub"}, `and ${failed.length - 20} more, in the task list below`),
+    !failed.length && el("pre", null, D.error)));
+}
+
+// --- timeline
+const KINDS = [["succeeded", "Completed", "var(--ran)"], ["running", "Still running", "var(--track)"], ["retried", "↻ Failed, then retried", "var(--serious)"], ["failed", "✗ Failed", "var(--critical)"], ["cancelled", "Cancelled", "var(--quiet)"], ["cached", "↺ Reused", "var(--quiet)"]];
+const color = Object.fromEntries(KINDS.map(([k, , c]) => [k, c]));
+const drawn = t => t.status === "cached" || t.run != null;
+const stepName = k => k || (D.tasks[0] && D.tasks[0].label) || D.name;
+const byStep = new Map();
+D.tasks.forEach((t, i) => { t.i = i; if (!byStep.has(t.step)) byStep.set(t.step, []); byStep.get(t.step).push(t); });
+
+function ticks(total, width) {
+  const steps = [.01, .02, .05, .1, .2, .5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800];
+  const want = Math.max(2, Math.floor(width / 95)), by = steps.find(s => total / s <= want) || total / want, out = [];
+  for (let i = 0; i * by <= total * 1.0001; i++) out.push(+(i * by).toFixed(3));
+  return out;
+}
+function tickLabel(s) {
+  if (s === 0) return "0";
+  if (s < 60) return +s.toFixed(2) + "s";
+  const d = Math.floor(s / 86400), h = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60, x = s % 60;
+  return [d && d + "d", h && h + "h", m && m + "m", x && x + "s"].filter(Boolean).join(" ");
+}
+// put each task on the first row that is free, so bars never overlap
+function pack(tasks) {
+  const ends = [];
+  for (const t of [...tasks].sort((a, b) => (a.run ?? a.submit) - (b.run ?? b.submit) || a.i - b.i)) {
+    const from = t.run ?? t.submit, to = t.run != null ? t.end : t.submit;
+    let r = ends.findIndex(e => e <= from);
+    if (r < 0) r = ends.length;
+    ends[r] = Math.max(to, from + 1);
+    t.row = r;
+  }
+  return ends.length;
+}
+const chart = el("div");
+function drawTimeline() {
+  chart.replaceChildren();
+  const total = Math.max(D.msecs, 1) / 1000, narrow = innerWidth <= 700;
+  const width = Math.max(200, chart.clientWidth - (narrow ? 0 : 232));
+  const x = s => s / total * width, tk = ticks(total, width);
+  const grid = h => tk.map(s => svg("line", {class: "gridline", x1: x(s), x2: x(s), y1: 0, y2: h}));
+  const ax = svg("svg", {height: 20, "aria-hidden": "true"});
+  tk.forEach(s => { const near = x(s) > width - 24;
+    const l = svg("text", {x: x(s), y: 13, "text-anchor": s === 0 ? "start" : near ? "end" : "middle"}); l.textContent = tickLabel(s); ax.append(l); });
+  chart.append(el("div", {class: "lane axis"}, el("div", {class: "name"}), ax));
+  for (const st of D.steps) {
+    const ts = (byStep.get(st.key) || []).filter(drawn);
+    if (!ts.length) continue;
+    const rows = pack(ts), bar = rows <= 4 ? 10 : rows <= 12 ? 7 : rows <= 40 ? 4 : 2, gap = rows <= 40 ? 2 : 1;
+    const h = Math.max(30, rows * (bar + gap) + 12), top = (h - rows * (bar + gap) + gap) / 2;
+    const s = svg("svg", {height: h, role: "img", "aria-label": `${stepName(st.key)}: ${plural(ts.length, "task")}; details in the tables below`}, ...grid(h));
+    for (const t of ts) {
+      const a = x((t.run ?? t.submit) / 1000), b = t.run != null ? x(t.end / 1000) : a + 3;
+      const w = Math.max(b - a - (b - a > 5 ? 1 : 0), 2);
+      s.append(svg("rect", {class: "t", "data-i": t.i, x: a, y: top + t.row * (bar + gap), width: w, height: bar, rx: Math.min(2, w / 2, bar / 2), fill: color[t.status] || color.running}));
+    }
+    chart.append(el("div", {class: "lane"}, el("div", {class: "name"}, stepName(st.key), el("small", null, plural(ts.length, "task"))), s));
+  }
+}
+const anyRan = D.tasks.some(t => t.run != null);
+if (anyRan) {
+  const present = KINDS.filter(([k]) => D.tasks.some(t => t.status === k && drawn(t)));
+  main.append(el("section", {class: "card long"}, el("h2", null, "Timeline"),
+    el("p", {class: "sub"}, "Each bar is one task while it ran, without its time waiting in the queue. Click a bar to find it in the task list."),
+    present.length > 1 && el("div", {class: "legend"}, present.map(([, l, c]) => el("span", null, el("i", {style: "background:" + c}), l))),
+    chart));
+}
+chart.addEventListener("pointermove", e => {
+  const r = e.target.closest("rect.t");
+  if (!r) { tip.style.display = "none"; return; }
+  const t = D.tasks[+r.dataset.i], w = waited(t);
+  const rows = [["Status", (ICON[t.status] || "") + " " + word(t.status)], t.status !== "cached" && ["Ran for", dur(ran(t))], w > 0.05 && ["Waited", dur(w)], ["Started at", "+" + dur((t.run ?? t.submit) / 1000)],
+    t.cpu != null && ran(t) > 0 && ["CPU", `${cores(t.cpu / ran(t))} of ${plural(t.cores || 1, "core")}`], t.rss != null && ["Memory", mib(t.rss) + (t.ram ? " of " + mib(t.ram) : "")]].filter(Boolean);
+  tip.replaceChildren(el("b", null, taskName(t)), el("table", null, rows.map(([k, v]) => el("tr", null, el("td", null, k), el("td", null, v)))));
+  tip.style.display = "block";
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
+  tip.style.top = (e.clientY + 18 + tip.offsetHeight > innerHeight ? e.clientY - tip.offsetHeight - 10 : e.clientY + 18) + "px";
+});
+chart.addEventListener("pointerleave", () => tip.style.display = "none");
+chart.addEventListener("click", e => { const r = e.target.closest("rect.t"); if (r) reveal(D.tasks[+r.dataset.i]); });
+
+// --- steps
+function meter(used, asked, fmt) {
+  if (used == null) return el("span", {class: "sub"}, asked != null ? `not measured; asked for ${fmt(asked)}` : "–");
+  if (!asked) return fmt(used);
+  const f = used / asked;
+  return el("div", {class: "used"},
+    el("span", {class: "meter", role: "img", "aria-label": Math.round(100 * f) + "% of what was asked for"},
+      el("i", {style: `width:${Math.min(100, Math.max(1.5, 100 * f))}%` + (f > 0.9 && fmt === mib ? ";background:var(--" + (f > 1 ? "critical" : "warning") + ")" : "")})),
+    `${fmt(used)} of ${fmt(asked)}`,
+    fmt === mib && f > 0.9 && el("span", {class: "flag"}, f > 1 ? "⚠ over its request" : "⚠ close to its limit"));
+}
+if (D.steps.length) {
+  const anyWait = D.steps.some(s => s.wait >= 1);
+  main.append(el("section", {class: "card long"}, el("h2", null, "Steps and resources"),
+    el("p", {class: "sub"}, anyRan ? "What each step used, next to what it asked for. CPU is the typical task's average; memory is the highest of any task." : "Every task was reused from an earlier run, so there is nothing to time or measure."),
+    el("div", {class: "scroll"}, el("table", {class: "data"},
+      el("thead", null, el("tr", null, el("th", null, "Step"), el("th", null, "Tasks"), anyWait && el("th", {class: "n"}, "Typical wait"), el("th", {class: "n"}, "Typical time"), el("th", {class: "n"}, "Longest"), el("th", {class: "n"}, "Total"), el("th", null, "CPU cores"), el("th", null, "Memory"))),
+      el("tbody", null, D.steps.map(s => {
+        if (!s.tasks) return el("tr", {class: "sub"}, el("td", null, stepName(s.key)), el("td", null, status("skipped")), el("td", {colspan: 6}));
+        const parts = ["succeeded", "cached", "failed", "retried", "cancelled", "running", "queued", "submitted"].filter(k => (s.counts || {})[k]);
+        const only = s.counts.cached === s.tasks;
+        return el("tr", null, el("td", null, stepName(s.key)),
+          el("td", null, parts.map(k => el("div", null, status(k, `${s.counts[k].toLocaleString("en")} ${word(k)}`)))),
+          anyWait && el("td", {class: "n"}, dur(s.wait)), el("td", {class: "n"}, dur(s.median)), el("td", {class: "n"}, dur(s.max)), el("td", {class: "n"}, dur(s.total)),
+          only ? el("td", {colspan: 2, class: "sub"}, "reused, so nothing to measure") : [el("td", null, meter(s["cores-used"], s.cores, cores)), el("td", null, meter(s.rss, s.ram, mib))]);
+      }))))));
+}
+
+// --- tasks
+const PAGE = 100;
+const COLS = [
+  ["Task", t => t.label, t => t.label],
+  D.tasks.some(t => t.tag) && ["Tag", t => t.tag || "", t => t.tag || ""],
+  ["Status", t => word(t.status), t => status(t.status, word(t.status) + (t.attempt ? ` (attempt ${t.attempt})` : ""))],
+  ["Started", t => t.run ?? t.submit, t => t.run == null && t.status !== "cached" ? "–" : "+" + dur((t.run ?? t.submit) / 1000), 1],
+  ["Waited", t => waited(t), t => dur(waited(t)), 1],
+  ["Ran for", t => ran(t), t => dur(ran(t)), 1],
+  ["CPU cores", t => t.cpu != null && ran(t) > 0 ? t.cpu / ran(t) : null, t => t.cpu != null && ran(t) > 0 ? cores(t.cpu / ran(t)) + " of " + (t.cores || 1) : "–", 1],
+  ["Memory", t => t.rss, t => t.rss != null ? mib(t.rss) + (t.ram ? " of " + mib(t.ram) : "") : "–", 1],
+  ["Exit", t => t.exit, t => t.exit == null ? "–" : String(t.exit), 1]].filter(Boolean);
+let sortBy = null, desc = false, shown = PAGE, open = new Set();
+const search = el("input", {type: "search", placeholder: "Search by task or tag", "aria-label": "Search tasks", oninput: () => { shown = PAGE; drawTasks(); }});
+const present = [...new Set(D.tasks.map(t => t.status))];
+const pick = el("select", {"aria-label": "Status", onchange: () => { shown = PAGE; drawTasks(); }}, el("option", {value: ""}, "All statuses"), present.map(s => el("option", {value: s}, word(s))));
+const count = el("span", {class: "sub", role: "status"});
+const thead = el("tr"), tbody = el("tbody"), more = el("button", {class: "more", onclick: () => { shown += 500; drawTasks(); }});
+function filtered() {
+  const q = search.value.trim().toLowerCase(), st = pick.value;
+  let ts = D.tasks.filter(t => (!st || t.status === st) && (!q || taskName(t).toLowerCase().includes(q)));
+  if (sortBy) {
+    const f = sortBy[1];
+    ts = ts.map(t => [f(t), t]).sort(([a, x], [b, y]) => a == null ? (b == null ? x.i - y.i : 1) : b == null ? -1
+      : ((typeof a === "string" ? a.localeCompare(b, undefined, {numeric: true}) : a - b) || x.i - y.i) * (desc ? -1 : 1)).map(p => p[1]);
+  }
+  return ts;
+}
+function detail(t) {
+  const items = [["Work directory", fullDir(t)], t.job && ["SLURM job", t.job], ["Asked for", [plural(t.cores || 1, "core"), t.ram && mib(t.ram), t.limit && "at most " + dur(t.limit)].filter(Boolean).join(" · ")],
+    t.reason && ["Reason", why(t.reason)], t.cpu != null && ["CPU time", dur(t.cpu)]].filter(Boolean);
+  return el("tr", {class: "detail"}, el("td", {colspan: COLS.length}, el("dl", null, items.map(([k, v]) => [el("dt", null, k), el("dd", k === "Work directory" ? {class: "mono"} : null, v)])), t.error && el("pre", null, t.error)));
+}
+function drawTasks() {
+  thead.replaceChildren(...COLS.map(c => el("th", {class: c[3] && "n", "aria-sort": sortBy === c ? (desc ? "descending" : "ascending") : null},
+    el("button", {class: "sort", onclick: () => { desc = sortBy === c ? !desc : !!c[3]; sortBy = c; drawTasks(); }}, c[0] + (sortBy === c ? (desc ? " ↓" : " ↑") : "")))));
+  const ts = filtered();
+  count.textContent = ts.length === D.tasks.length ? plural(ts.length, "task") : `${ts.length.toLocaleString("en")} of ${plural(D.tasks.length, "task")}`;
+  tbody.replaceChildren(...ts.slice(0, shown).flatMap(t => {
+    const flip = () => { open.has(t.i) ? open.delete(t.i) : open.add(t.i); drawTasks(); const r = document.getElementById("task-" + t.i); if (r) r.focus(); };
+    const row = el("tr", {class: "row", id: "task-" + t.i, tabindex: 0, "aria-expanded": String(open.has(t.i)), onclick: () => { if (!String(getSelection())) flip(); }, onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flip(); } }},
+      COLS.map(c => el("td", {class: c[3] && "n"}, c[2](t))));
+    return open.has(t.i) ? [row, detail(t)] : [row];
+  }));
+  more.style.display = ts.length > shown ? "" : "none";
+  more.textContent = `Show more (${(ts.length - shown).toLocaleString("en")} left)`;
+}
+function reveal(t) {
+  search.value = ""; pick.value = ""; open.add(t.i);
+  shown = Math.max(shown, filtered().indexOf(t) + 20);
+  drawTasks();
+  const r = document.getElementById("task-" + t.i);
+  r.scrollIntoView({block: "center"}); r.focus({preventScroll: true});
+}
+if (D.tasks.length) {
+  main.append(el("section", {class: "card long"}, el("h2", null, "Tasks"), el("p", {class: "sub"}, "Click a column to sort, or a task for its work directory and error output."),
+    el("div", {class: "controls"}, search, present.length > 1 && pick, count),
+    el("div", {class: "scroll"}, el("table", {class: "data"}, el("thead", null, thead), tbody)), more));
+  drawTasks();
+}
+
+// --- about
+const quote = a => /^[\w@%+=:,.\/-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'";
+const about = [["Command", D.command && el("code", null, "cwl-runner " + D.command.map(quote).join(" "))], ["Started in", D.cwd && el("code", null, D.cwd)], ["Workflow file", D.document && el("code", null, D.document)], ["Work directory", D.workdir && el("code", null, D.workdir)],
+  ["Tasks ran on", {local: "this machine", slurm: "SLURM"}[D.executor] || D.executor], ["Containers", D.engine], ["Profiles", D.profiles && D.profiles.join(", ")], ["Run id", D.id && el("code", null, D.id)]].filter(r => r[1]);
+main.append(el("section", {class: "card"}, el("h2", null, "About this run"), el("dl", {class: "about", style: "margin-top:10px"}, about.map(([k, v]) => [el("dt", null, k), el("dd", null, v)]))));
+if (D.outputs) main.append(el("section", {class: "card long"}, el("h2", null, "Outputs"), el("p", {class: "sub"}, D["n-outputs"] > D.outputs.length ? `The first ${D.outputs.length} of ${plural(D["n-outputs"], "file")}` : plural(D["n-outputs"], "file")),
+  el("div", {class: "scroll"}, el("table", {class: "data"}, el("thead", null, el("tr", null, el("th", null, "Output"), el("th", null, "File"), el("th", {class: "n"}, "Size"))), el("tbody", null, D.outputs.map(o => el("tr", null, el("td", null, o.output), el("td", {class: "mono"}, o.path), el("td", {class: "n"}, bytes(o.size)))))))));
+if (D.warnings) main.append(el("section", {class: "card long"}, el("h2", null, "Warnings"), el("ul", null, D.warnings.map(w => el("li", null, w)))));
+main.append(el("footer", null, "Made by Fleur, a Common Workflow Language runner."));
+
+if (anyRan) drawTimeline();
+let timer; addEventListener("resize", () => { clearTimeout(timer); if (anyRan) timer = setTimeout(drawTimeline, 100); });
+</script>
+</body>
+</html>

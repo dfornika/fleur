@@ -78,6 +78,7 @@ nav:
       - Giving a workflow its inputs: inputs.md
       - Resume and rerun: resume.md
       - Watching a run: tui.md
+      - Run reports: report.md
       - Containers: containers.md
       - SLURM clusters: slurm.md
       - Task tags: tags.md

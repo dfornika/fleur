@@ -21,6 +21,7 @@ description, in YAML, that several runners can execute.
 | `withName: 'ALIGN.*' { memory = 32.GB }` | `steps: {"align*": {mem: 32G}}` |
 | `errorStrategy 'retry'` with `task.attempt` | [`retry`](config.md#retry-retries-and-resource-escalation) in the config |
 | `-resume` | [`--resume`](resume.md) |
+| `-with-report`, `-with-timeline` | [`--report run.html`](report.md) |
 | `nextflow log` | the [run picker](tui.md#looking-at-other-runs) |
 | `work/ab/cdef…/.command.sh` | the same: [work directory](workdir.md) |
 
