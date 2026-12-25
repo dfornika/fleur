@@ -7,6 +7,7 @@
 | `fleur runs` | list the runs so far |
 | `fleur rerun [RUN]` | [run again](resume.md), reusing what hasn't changed |
 | `fleur report [RUN]` | write an [HTML report](report.md) of a run |
+| `fleur trace [RUN]` | print a [table of a run's tasks](report.md#a-table-of-the-tasks) |
 | `fleur inputs WORKFLOW` | show a workflow's [inputs](inputs.md), or make a job file |
 | `fleur help COMMAND` | show a command's options |
 | `fleur version` | show the version |
@@ -88,6 +89,7 @@ See [Configuration](config.md).
 | `-v`, `--verbose` | also print commands and task details |
 | `-q`, `--quiet` | print only warnings and errors |
 | `--report FILE` | write an [HTML report](report.md) to `FILE` when the run ends |
+| `--trace FILE` | write a [table of the run's tasks](report.md#a-table-of-the-tasks) to `FILE` when the run ends |
 | `--log-file PATH` | write a detailed log to `PATH` |
 
 ### Other
@@ -106,6 +108,7 @@ See [Configuration](config.md).
 | `--watch` | open the terminal view on it |
 | `--from STEP` | run `STEP` again even if unchanged (repeatable) |
 | `--report FILE` | write a report when it ends |
+| `--trace FILE` | write a table of its tasks when it ends |
 | `-w`, `--workdir DIR` | the work directory |
 
 It also takes the options of `fleur run`, but the run's own ones win.
@@ -115,6 +118,14 @@ It also takes the options of `fleur run`, but the run's own ones win.
 | option | |
 |---|---|
 | `-o`, `--output FILE` | the file to write, ending in `.html` (default: named after the run) |
+| `-w`, `--workdir DIR` | the work directory |
+
+## `fleur trace`
+
+| option | |
+|---|---|
+| `-o`, `--output FILE` | write the table to `FILE` (default: print it) |
+| `--raw` | plain numbers: times in milliseconds, sizes in bytes |
 | `-w`, `--workdir DIR` | the work directory |
 
 ## `fleur inputs`
@@ -128,7 +139,7 @@ It also takes the options of `fleur run`, but the run's own ones win.
 
 `cwl-runner` is `fleur run` under the name that other CWL tools expect. It
 takes the same options, and has some for what `fleur` does with subcommands:
-`--rerun RUN`, `--report FILE --run RUN`, `--make-template` and
+`--rerun RUN`, `--report FILE --run RUN`, `--trace FILE --run RUN`, `--make-template` and
 `--make-samplesheet INPUT`.
 
 ## Exit status

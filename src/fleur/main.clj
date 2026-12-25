@@ -30,6 +30,7 @@
             [fleur.process :as process]
             [fleur.report :as report]
             [fleur.staging :as stg]
+            [fleur.trace :as trace]
             [fleur.workdir :as wd])
   (:gen-class))
 
@@ -96,7 +97,8 @@
    [nil  "--log-file PATH" "Write a detailed EDN run log to PATH"]
    [nil  "--report FILE" "Write an HTML report of the run to FILE (.html)"
     :validate [#(re-find #"(?i)\.html?$" %) "must end in .html"]]
-   [nil  "--run RUN" "With --report and no document: report on this past run (a name or id; default: the last)"]
+   [nil  "--trace FILE" "Write a table of the run's tasks to FILE, in the format of Nextflow's trace file"]
+   [nil  "--run RUN" "With --report or --trace and no document: use this past run (a name or id; default: the last)"]
    [nil  "--outputs FILE" "Write the output object (JSON) to FILE instead of stdout"]
    [nil  "--progress" "Live progress display on stderr even when not detected as a terminal"]
    [nil  "--no-progress" "Plain log lines on stderr instead of the live progress display"]
@@ -360,9 +362,9 @@
 
 (declare run-cli)
 
-(def ^:private ^:dynamic *rerun-report*
-  "The `--report` given with `--rerun`: it wins over the one in the recorded
-   command line, whose report would otherwise be overwritten."
+(def ^:private ^:dynamic *rerun-files*
+  "The `--report` and `--trace` given with `--rerun`: they win over those in
+   the recorded command line, whose files would otherwise be overwritten."
   nil)
 
 (defn- rerun!
@@ -380,33 +382,57 @@
       (and (:cwd rec) (not= (:cwd rec) here))
       (exit-error! 2 (str "run " (:name rec) " was started in " (:cwd rec)
                           "; rerun it from there (its paths may be relative to it)"))
-      :else (binding [*rerun-report* (:report options)]
+      :else (binding [*rerun-files* (select-keys options [:report :trace])]
               ;; its own command line is one of `fleur run`/`cwl-runner`
               (binding [*command* (if (fleur?) "fleur run" *command*)]
                 (run-cli (rerun-args args rec)))))))
+
+(defn- find-run!
+  "The record of run `ref` (nil = the last) of `workdir`; throws if there is
+   none."
+  [workdir ref]
+  (or (history/find-run workdir ref)
+      (throw (ex-info (if ref
+                        (str "no run " (pr-str ref) " in " workdir)
+                        (str "no runs in " workdir))
+                      {}))))
 
 (defn- write-report!
   "The report of run `ref` (nil = the last) of `workdir`, to `file` (nil = the
    run's name with `.html`). The path goes to stderr, as stdout is for the
    output object."
   [workdir ref file]
-  (let [rec (or (history/find-run workdir ref)
-                (throw (ex-info (if ref
-                                  (str "no run " (pr-str ref) " in " workdir)
-                                  (str "no runs in " workdir))
-                                {})))
+  (let [rec (find-run! workdir ref)
         path (report/write! workdir rec (or file (str (:name rec) ".html")))]
     (binding [*out* *err*] (println (str "report of " (:name rec) ": " path)))))
 
-(defn- report-after-run!
-  "Write the report asked for with `--report`, whatever the run's outcome. A
-   problem doing so is only a warning: it must not change that outcome."
+(defn- write-trace!
+  "The trace of run `ref` (nil = the last) of `workdir`, to `file` (nil =
+   stdout)."
+  [workdir ref file opts]
+  (let [rec (find-run! workdir ref)]
+    (if file
+      (let [path (trace/write! workdir rec file opts)]
+        (binding [*out* *err*] (println (str "trace of " (:name rec) ": " path))))
+      (do (print (trace/run-tsv workdir rec opts)) (flush)))))
+
+(defn- write-files!
+  "Write what `--report` and `--trace` ask for, about run `ref` of `workdir`."
+  [options workdir ref]
+  (when-let [f (:report options)] (write-report! workdir ref f))
+  (when-let [f (:trace options)] (write-trace! workdir ref f {})))
+
+(defn- files-after-run!
+  "Write the files asked for with `--report` and `--trace`, whatever the run's
+   outcome. A problem doing so is only a warning: it must not change that
+   outcome, nor keep the other file from being written."
   [options run]
-  (when (and (:report options) run)
-    (try (write-report! (:workdir run) (:session-id run) (:report options))
-         (catch Exception e
-           (binding [*out* *err*]
-             (println (str *command* ": warning: could not write the report: " (ex-message e))))))))
+  (when run
+    (doseq [k [:report :trace]]
+      (try (write-files! (select-keys options [k]) (:workdir run) (:session-id run))
+           (catch Exception e
+             (binding [*out* *err*]
+               (println (str *command* ": warning: could not write the " (name k) ": " (ex-message e)))))))))
 
 (defn- run-cli
   "The `cwl-runner` command line. Exits the JVM."
@@ -432,11 +458,11 @@
         (System/exit 0)
         (catch clojure.lang.ExceptionInfo e
           (exit-error! 2 (ex-message e))))
-      (and (:report options) (nil? cwl-file))
-      (try (write-report! (cli-workdir options (effective-config options)) (:run options) (:report options))
+      (and (or (:report options) (:trace options)) (nil? cwl-file))
+      (try (write-files! options (cli-workdir options (effective-config options)) (:run options))
            (System/exit 0)
            (catch Exception e (exit-error! 2 (ex-message e))))
-      (:run options)     (exit-error! 2 "--run goes with --report, without a document")
+      (:run options)     (exit-error! 2 "--run goes with --report or --trace, without a document")
       (and (nil? cwl-file) (fleur?))
       (exit-error! 2 (str "which workflow?\n(see: " *command* " --help)"))
       (nil? cwl-file)    (binding [*out* *err*]
@@ -456,7 +482,7 @@
                               (exit-error! 2 (str (ex-message e) "\n(see: " (help-command cwl-file) ")"))))
             [options late-errors] (with-late-options options (:fleur-args first-pass))
             _ (when (seq late-errors) (exit-error! 2 (str/join "\n" late-errors)))
-            options (cond-> options *rerun-report* (assoc :report *rerun-report*)
+            options (cond-> (merge options *rerun-files*)
                             *detached* (assoc :quiet true :no-progress true))
             _ (cond
                 (:help? first-pass)
@@ -514,13 +540,13 @@
             (log/shutdown!)                     ; flush stderr/file before the result
             (let [run (deref started 0 nil)]
               (emit-outputs! options (:workdir run) (:session-id run) (output-json result))
-              (report-after-run! options run))
+              (files-after-run! options run))
             (flush)
             (System/exit 0))
           (catch Throwable e
             (binding [*out* *err*] (println (if (fleur?) "fleur error:" "cwl-runner error:") (.getMessage e)))
             (log/shutdown!)
-            (report-after-run! options (deref started 0 nil))
+            (files-after-run! options (deref started 0 nil))
             (System/exit 1)))))))
 
 ;;; ---------------------------------------------------------------------------
@@ -540,12 +566,21 @@
       run (throw (ex-info (str "one run at a time, please: got " run " and " a) {}))
       :else (recur more a opts))))
 
-(def ^:private report-options
-  [["-o" "--output FILE" "" :validate [#(re-find #"(?i)\.html?$" %) "must end in .html"]]
-   ["-w" "--workdir DIR" ""]
+(def ^:private past-run-options
+  "Options of the subcommands about a past run: where to find it."
+  [["-w" "--workdir DIR" ""]
    ["-c" "--config FILE" "" :multi true :update-fn (fnil conj [])]
    ["-p" "--profile NAMES" "" :multi true :update-fn (fnil conj [])]
    [nil "--no-config" ""]])
+
+(def ^:private report-options
+  (into [["-o" "--output FILE" "" :validate [#(re-find #"(?i)\.html?$" %) "must end in .html"]]]
+        past-run-options))
+
+(def ^:private trace-options
+  (into [["-o" "--output FILE" ""]
+         [nil "--raw" ""]]
+        past-run-options))
 
 (def ^:private inputs-options
   [[nil "--template" ""]
@@ -586,7 +621,11 @@
                      "inputs" (inputs-command args)
                      "report" (let [[options run] (subcommand-opts args report-options)]
                                 (write-report! (cli-workdir options (effective-config options)) run (:output options))
-                                nil))
+                                nil)
+                     "trace" (let [[options run] (subcommand-opts args trace-options)]
+                               (write-trace! (cli-workdir options (effective-config options)) run (:output options)
+                                             {:raw? (:raw options)})
+                               nil))
                    (catch Exception e
                      (exit-error! 2 (str (ex-message e) "\n(see: " *command* " --help)"))))]
         (if args (run-cli args) (System/exit 0))))))

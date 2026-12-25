@@ -45,6 +45,7 @@
             [fleur.process :as process]
             [fleur.report :as report]
             [fleur.source :as source]
+            [fleur.trace :as trace]
             [fleur.workdir :as wd])
   (:import [java.io File]
            [java.util UUID]))
@@ -635,6 +636,14 @@
    A run that is still going is reported as it stands."
   [h file]
   (report/write! (:workdir h) (hist/read-run (:workdir h) (:run-id h)) file))
+
+(defn trace!
+  "Write a run's tasks to `file` as a table in the format of Nextflow's trace
+   file (`fleur.trace`); returns its path. With `{:raw? true}`, times are in ms
+   and sizes in bytes."
+  ([h file] (trace! h file {}))
+  ([h file opts]
+   (trace/write! (:workdir h) (hist/read-run (:workdir h) (:run-id h)) file opts)))
 
 (defn inputs
   "The input object a run was started with (its recorded `inputs.json`)."

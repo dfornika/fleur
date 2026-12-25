@@ -32,5 +32,6 @@ expect cohort "$(cat out.json)"
 expect succeeded "$(fleur runs)"
 fleur report -o r.html
 [[ -s r.html ]]
+expect COMPLETED "$(fleur trace)"
 expect min_secs "$(fleur inputs "$tmp/fleur/workflows/demo/demo.cwl")"
 echo "smoke: ok"

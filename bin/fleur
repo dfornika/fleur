@@ -30,6 +30,7 @@ Usage: fleur <command> [...]
   runs                          list the runs so far
   rerun [RUN]                   run again, reusing what hasn't changed
   report [RUN]                  write an HTML report of a run
+  trace [RUN]                   print a table of a run's tasks (TSV)
   inputs <workflow.cwl>         show a workflow's inputs, or make a job file
 
   help <command>                show a command's options
@@ -71,6 +72,7 @@ Start it from the directory the run was started in.
       --from STEP     run STEP again even if it hasn't changed (repeatable)
       --watch         watch it in the terminal; it runs in the background
       --report FILE   write an HTML report when it ends
+      --trace FILE    write a table of its tasks when it ends
   -w, --workdir DIR   the work directory (default: $FLEUR_WORKDIR, else ./work)
 
 It also takes the options of `fleur run`, but the run's own ones win.
@@ -83,6 +85,18 @@ Write an HTML report of a run: its timeline, tasks, failures, and the CPU and
 memory it used. RUN is a run's name or id (default: the latest run).
 
   -o, --output FILE   the file to write (default: the run's name, with .html)
+  -w, --workdir DIR   the work directory (default: $FLEUR_WORKDIR, else ./work)
+EOF
+      ;;
+    trace) cat <<'EOF'
+Usage: fleur trace [RUN] [options]
+
+Print a table of a run's tasks, tab-separated, in the format of Nextflow's
+trace file: their status, times, and the CPU and memory they used. RUN is a
+run's name or id (default: the latest run).
+
+  -o, --output FILE   write it to FILE instead
+      --raw           plain numbers: times in milliseconds, sizes in bytes
   -w, --workdir DIR   the work directory (default: $FLEUR_WORKDIR, else ./work)
 EOF
       ;;
@@ -148,7 +162,7 @@ case "$cmd" in
     runner version ;;
   help) if [[ $# -gt 0 ]]; then command_help "$1"; else usage; fi; exit ;;
   run) ;;                            # `--help` may be about a workflow's inputs
-  watch|runs|rerun|report|inputs)
+  watch|runs|rerun|report|trace|inputs)
     for a in "$@"; do
       case "$a" in -h|--help) command_help "$cmd"; exit ;; esac
     done ;;

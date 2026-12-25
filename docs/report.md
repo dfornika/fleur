@@ -59,6 +59,51 @@ steps:
 CPU and memory are measured with GNU `time`, so they are missing where
 `/usr/bin/time` isn't installed, and for tasks run with Docker.
 
+## A table of the tasks
+
+For a spreadsheet or a script, `fleur trace` gives a run's tasks as
+tab-separated text, one row per task:
+
+```bash
+fleur trace                           # the latest run
+fleur trace brave_curie -o trace.txt  # another one, to a file
+fleur trace --raw                     # plain numbers, for calculating with
+```
+
+Add `--trace trace.txt` to `fleur run` to have it written when the run ends,
+whether it succeeded or failed.
+
+The format is that of Nextflow's trace file, so scripts that read those should
+work if they find columns by name. Its default columns come first:
+
+| column | |
+|---|---|
+| `task_id` | the task's number, in the order they were submitted |
+| `hash` | the start of its [work directory](workdir.md)'s name |
+| `native_id` | its SLURM job id |
+| `name` | its step, with the scatter index and the [tag](tags.md) |
+| `status` | `COMPLETED`, `FAILED`, `CACHED`, `ABORTED`, or while the run is going `SUBMITTED` or `RUNNING` |
+| `exit` | its exit status |
+| `submit` | when it was submitted |
+| `duration` | from being submitted to its end, so including any wait |
+| `realtime` | how long the tool itself ran |
+| `%cpu` | the CPU it used; 400% is four cores kept busy |
+| `peak_rss` | the most memory it used |
+| `peak_vmem`, `rchar`, `wchar` | always `-`: Fleur doesn't measure these |
+
+Then come `process` (the step, without scatter indices), `tag`, `attempt`,
+`cpus`, `memory` and `time` (what it asked for), `start`, `complete` and
+`workdir`.
+
+A `-` means that the value isn't known. CPU and memory are missing for the same
+tasks as [in a report](#tuning-what-steps-ask-for). A task that failed and was
+retried has a row for each attempt. A task reused by `--resume` is `CACHED`: it
+has no times of its own, and its `realtime`, `%cpu` and `peak_rss` are from
+when it ran.
+
+With `--raw`, times are in milliseconds (`submit`, `start` and `complete` count
+from 1970), sizes are in bytes, and `%cpu` has no percent sign.
+
 ## Before you share one
 
 A report contains the command line, file paths, task tags (often sample names)

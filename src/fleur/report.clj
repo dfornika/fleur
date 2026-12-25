@@ -14,7 +14,7 @@
             [fleur.log :as log])
   (:import [java.io File]))
 
-(defn- step-key
+(defn step-key
   "A task or step path without scatter indices, `per_sample/align`."
   [path]
   (str/join "/" (filter string? path)))
@@ -35,22 +35,29 @@
     (subs path (inc (count workdir)))
     path))
 
+(defn run-start
+  "When the tool of task `t` (of a run's state) itself began, as far as known:
+   a SLURM job's start is only noticed at the next poll, so the measured wall
+   time is used when it says earlier. `end` is when the task ended, or for an
+   open one the time it is looked at (may be nil). Nil if it has not begun."
+  [t end]
+  (let [wall-secs (get-in t [:usage :wall-secs])
+        submit (:start t)]
+    (when-let [began (or (:running-at t)
+                         ;; ended without a recorded start (an older run)
+                         (when (and (:end t) (not= :cached (:status t))) submit))]
+      (max submit (if (and wall-secs end) (min began (- end (long (* 1000 wall-secs)))) began)))))
+
 (defn- task-record
-  "Times are ms since the run started. `:run` is when the tool itself began,
-   as far as known: a SLURM job's start is only noticed at the next poll, so
-   the measured wall time is used when it says earlier."
+  "Times are ms since the run started; `:run` is when the tool began."
   [t {:keys [t0 t-end workdir errors]}]
-  (let [{:keys [wall-secs user-secs sys-secs max-rss-kib]} (:usage t)
+  (let [{:keys [user-secs sys-secs max-rss-kib]} (:usage t)
         {:keys [cores ram time-limit]} (:resources t)
         cached? (= :cached (:status t))
         open? (nil? (:end t))
         submit (:start t)
         end (or (:end t) t-end)
-        began (or (:running-at t)
-                  ;; ended without a recorded start (an older run)
-                  (when (and (:end t) (not cached?)) submit))
-        run (when began
-              (max submit (if wall-secs (min began (- end (long (* 1000 wall-secs)))) began)))]
+        run (run-start t end)]
     (compact
      {:step (step-key (:path t))
       :label (:label t)
