@@ -46,6 +46,12 @@ fleur version
     export PATH="$HOME/.local/bin:$PATH"
     ```
 
+??? note "If it shows another version, or says the jar is too old"
+
+    The `FLEUR_JAR` environment variable selects another jar. Run
+    `unset FLEUR_JAR`, and remove the line that sets it, for example from
+    `~/.bashrc`.
+
 ??? note "The other commands"
 
     Two more commands come with it. `cwl-runner` does the same as `fleur run`,

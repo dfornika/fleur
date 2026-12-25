@@ -143,7 +143,9 @@ cmd="${1:-help}"
 
 case "$cmd" in
   -h|--help) usage; exit ;;
-  -V|--version|version) runner version ;;
+  -V|--version|version)
+    [[ -z "${FLEUR_JAR:-}" ]] || echo "fleur: using the jar in FLEUR_JAR: $FLEUR_JAR" >&2
+    runner version ;;
   help) if [[ $# -gt 0 ]]; then command_help "$1"; else usage; fi; exit ;;
   run) ;;                            # `--help` may be about a workflow's inputs
   watch|runs|rerun|report|inputs)
