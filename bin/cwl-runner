@@ -38,6 +38,21 @@ if [[ -z "${jar:-}" || ! -f "$jar" ]]; then
   exit 1
 fi
 
+# `fleur` passes --fleur-command, which jars before 0.2.0 reject as an unknown
+# option. A jar that knows it has the class of `fleur.main/subcommand!`.
+if [[ "${1:-}" == --fleur-command=* ]] &&
+   ! grep -qF 'fleur/main$subcommand_BANG_' "$jar"; then
+  echo "fleur: this jar is too old for the fleur command: $jar" >&2
+  if [[ -n "${FLEUR_JAR:-}" ]]; then
+    echo "  The FLEUR_JAR environment variable selects it. Use the installed one with:" >&2
+    echo "    unset FLEUR_JAR" >&2
+    echo "  and remove the line that sets it, e.g. from ~/.bashrc." >&2
+  else
+    echo "  Rebuild it with:  (cd $(dirname "$here") && scripts/install.sh)" >&2
+  fi
+  exit 1
+fi
+
 # The live progress display is the default when stderr is a terminal: tell
 # the JVM (which cannot cheaply check) and pass the terminal's size.
 # The output object goes to stdout when that is redirected or piped (the

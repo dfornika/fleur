@@ -49,6 +49,11 @@ for program in "${programs[@]}"; do
 done
 
 echo "Installed Fleur $version in $bindir, from $repo"
+if [[ -n "${FLEUR_JAR:-}" ]]; then
+  echo "Warning: FLEUR_JAR is set, so this jar runs instead of the one just built:" >&2
+  echo "  $FLEUR_JAR" >&2
+  echo "Unset it, and remove the line that sets it, e.g. from ~/.bashrc." >&2
+fi
 case ":$PATH:" in
   *":$bindir:"*) ;;
   *) echo "$bindir is not on your PATH. Add it with:  export PATH=\"$bindir:\$PATH\"" ;;

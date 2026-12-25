@@ -144,7 +144,7 @@ takes the same options, and has some for what `fleur` does with subcommands:
 | variable | |
 |---|---|
 | `FLEUR_WORKDIR` | the default work directory |
-| `FLEUR_JAR` | the jar that `cwl-runner` runs |
+| `FLEUR_JAR` | the jar that `fleur` and `cwl-runner` run, instead of the installed one |
 | `FLEUR_JAVA_OPTS` | extra options for Java, such as `-Xmx4g` |
 | `FLEUR_HOME` | the directory of your personal `config.yml` |
 | `NO_COLOR` | set to anything to turn colours off |
