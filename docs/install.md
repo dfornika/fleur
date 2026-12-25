@@ -94,10 +94,11 @@ and [Go](https://go.dev/dl/) 1.27 or newer for the terminal view.
 ```bash
 git clone https://github.com/fleur-cwl/fleur.git
 cd fleur
-clojure -T:build uber
-(cd tui && go build -o ../target/fleur-tui .)
-mkdir -p ~/.local/bin
-ln -sf "$(pwd)/bin/fleur" "$(pwd)/bin/cwl-runner" ~/.local/bin/
+scripts/install.sh
 ```
 
-To update, run `git pull` and the two build commands again.
+This builds Fleur and links `fleur`, `cwl-runner` and `fleur-tui` into
+`~/.local/bin`, or into another directory: `scripts/install.sh DIR`. The links
+point into the clone, so keep it.
+
+To update, run `git pull` and `scripts/install.sh` again.
