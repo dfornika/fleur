@@ -387,6 +387,10 @@ source at runtime), and `bin/cwl-runner` uses an auto-created AppCDS archive
 concurrency starts (`fleur.engine/with-run` does this) — concurrent
 `requiring-resolve` can return an unbound var.
 
+`scripts/install.sh [DIR]` builds the jar and `target/fleur-tui` and links
+`fleur`, `cwl-runner` and `fleur-tui` into `~/.local/bin` (or DIR). It replaces
+links only, never a real file.
+
 ### The `fleur` command (`bin/fleur`)
 The command the docs use: `fleur run|watch|runs|rerun|report|inputs|version`.
 A bash dispatcher with no logic beyond finding programs and printing help.
