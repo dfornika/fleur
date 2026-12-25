@@ -137,6 +137,12 @@ The codebase is organized into these namespaces:
   loads nothing from the network, and inserts text from the run only as text
   nodes. Written after success and failure alike; a problem writing it is a
   warning.
+- `fleur.trace`: a run's tasks as TSV in the format of Nextflow's trace file
+  (`docs/report.md`; `fleur trace [RUN] [-o FILE] [--raw]`, CLI `--trace FILE`,
+  with `--run RUN` for a past run; `api/trace!`). `columns` are Nextflow's 14
+  default ones, then more of its optional fields; unmeasured values are `-`
+  (`peak_vmem`, `rchar`, `wchar` always). Built from the recorded events; a
+  cached task's usage comes from its work dir.
 - `fleur.files`: files as values for navigation (`view`): JSON/JSONL/EDN/
   YAML/CWL/CSV/TSV parsed (up to 8 MiB, else text), text (also `.gz`) capped,
   binaries described, directories as navigable maps.
@@ -392,13 +398,13 @@ concurrency starts (`fleur.engine/with-run` does this) — concurrent
 links only, never a real file.
 
 ### The `fleur` command (`bin/fleur`)
-The command the docs use: `fleur run|watch|runs|rerun|report|inputs|version`.
+The command the docs use: `fleur run|watch|runs|rerun|report|trace|inputs|version`.
 A bash dispatcher with no logic beyond finding programs and printing help.
 `watch`/`runs` exec `fleur-tui` (`-l` for `runs`; found beside the script, in
 `target/`, or on the PATH), which starts at once; the others exec
 `bin/cwl-runner --fleur-command=CMD args...`. `fleur.main/subcommand!` turns
 those into `cwl-runner` command lines (`rerun-command`, `inputs-command`) or,
-for `report`, does them. The subcommand is an argument, not an environment
+for `report` and `trace`, does them. The subcommand is an argument, not an environment
 variable, so that a `cwl-runner` started inside a task does not inherit it; it
 is not part of the recorded `:command-line`. `*command*` is the name used in
 messages. `cwl-runner` keeps its own behaviour for other CWL tools and

@@ -22,6 +22,7 @@ description, in YAML, that several runners can execute.
 | `errorStrategy 'retry'` with `task.attempt` | [`retry`](config.md#retry-retries-and-resource-escalation) in the config |
 | `-resume` | [`--resume`](resume.md) |
 | `-with-report`, `-with-timeline` | [`fleur report`](report.md) |
+| `-with-trace` | `--trace FILE`, or [`fleur trace`](report.md#a-table-of-the-tasks) afterwards |
 | `nextflow log` | `fleur runs`, or the [run picker](tui.md#looking-at-other-runs) |
 | `work/ab/cdef…/.command.sh` | the same: [work directory](workdir.md) |
 
